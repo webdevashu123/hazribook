@@ -1,0 +1,177 @@
+/**
+ * HazriBook Live REST Client (/api/v1) — 100% Free, NO OTP
+ * - Auto JWT access + refresh token rotation on 401
+ * - Idempotency-Key support for money & attendance mutations
+ * - Offline outbox queue in localStorage -> POST /api/v1/sync/push
+ */
+
+const TOKEN_KEY = 'hz_access_token'
+const REFRESH_KEY = 'hz_refresh_token'
+const OUTBOX_KEY = 'hz_offline_outbox'
+const BASE_URL = ((import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '').replace(/\/$/, '')
+
+export interface OutboxOp {
+  op_id: string
+  entity: 'worker' | 'site' | 'attendance' | 'transaction'
+  action: 'create' | 'update' | 'delete'
+  base_rev?: number
+  data: Record<string, unknown>
+  created_at: string
+}
+
+export interface ApiErrorShape {
+  code: string
+  message: string
+  details?: Record<string, unknown>
+}
+
+export class ApiClientError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+    public details: Record<string, unknown> = {},
+  ) {
+    super(message)
+  }
+}
+
+export const getAccessToken = () => localStorage.getItem(TOKEN_KEY)
+export const getRefreshToken = () => localStorage.getItem(REFRESH_KEY)
+
+export function setTokens(access: string, refresh: string) {
+  localStorage.setItem(TOKEN_KEY, access)
+  localStorage.setItem(REFRESH_KEY, refresh)
+}
+
+export function clearTokens() {
+  localStorage.removeItem(TOKEN_KEY)
+  localStorage.removeItem(REFRESH_KEY)
+}
+
+export function getOutbox(): OutboxOp[] {
+  try {
+    return JSON.parse(localStorage.getItem(OUTBOX_KEY) ?? '[]')
+  } catch {
+    return []
+  }
+}
+
+export function enqueueOutbox(op: Omit<OutboxOp, 'op_id' | 'created_at'>) {
+  const list = getOutbox()
+  list.push({
+    ...op,
+    op_id: crypto.randomUUID(),
+    created_at: new Date().toISOString(),
+  })
+  localStorage.setItem(OUTBOX_KEY, JSON.stringify(list))
+  window.dispatchEvent(new Event('hz-outbox-changed'))
+}
+
+export function clearOutbox() {
+  localStorage.setItem(OUTBOX_KEY, '[]')
+  window.dispatchEvent(new Event('hz-outbox-changed'))
+}
+
+let refreshingPromise: Promise<boolean> | null = null
+
+async function tryRefreshToken(): Promise<boolean> {
+  const refresh = getRefreshToken()
+  if (!refresh) return false
+  if (!refreshingPromise) {
+    refreshingPromise = (async () => {
+      try {
+        const res = await fetch(`${BASE_URL}/api/v1/auth/refresh`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refresh_token: refresh }),
+        })
+        if (!res.ok) {
+          clearTokens()
+          return false
+        }
+        const data = await res.json()
+        setTokens(data.access_token, data.refresh_token)
+        return true
+      } catch {
+        return false
+      } finally {
+        refreshingPromise = null
+      }
+    })()
+  }
+  return refreshingPromise
+}
+
+export async function apiFetch<T = any>(
+  path: string,
+  options: {
+    method?: string
+    body?: unknown
+    idempotencyKey?: string
+    skipAuth?: boolean
+  } = {},
+): Promise<T> {
+  const method = options.method ?? 'GET'
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  const token = getAccessToken()
+  if (token && !options.skipAuth) headers.Authorization = `Bearer ${token}`
+  if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey
+
+  let res = await fetch(`${BASE_URL}/api/v1${path}`, {
+    method,
+    headers,
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+  })
+
+  if (res.status === 401 && !options.skipAuth && getRefreshToken()) {
+    const ok = await tryRefreshToken()
+    if (ok) {
+      headers.Authorization = `Bearer ${getAccessToken()}`
+      res = await fetch(`${BASE_URL}/api/v1${path}`, {
+        method,
+        headers,
+        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      })
+    }
+  }
+
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    const err = data?.error as ApiErrorShape | undefined
+    throw new ApiClientError(
+      res.status,
+      err?.code ?? 'HTTP_ERROR',
+      err?.message ?? `Request failed (${res.status})`,
+      err?.details ?? {},
+    )
+  }
+  return data as T
+}
+
+export async function checkBackendHealth(): Promise<boolean> {
+  try {
+    const res = await fetch(`${BASE_URL}/health`, { method: 'GET' })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
+export async function flushOutbox(): Promise<{ synced: number; rejected: number }> {
+  const list = getOutbox()
+  if (list.length === 0 || !navigator.onLine) return { synced: 0, rejected: 0 }
+  const res = await apiFetch<{ results: Array<{ op_id: string; status: string }> }>('/sync/push', {
+    method: 'POST',
+    body: { ops: list.map(({ created_at: _, ...rest }) => rest) },
+  })
+  const synced = res.results.filter(r => r.status === 'applied' || r.status === 'duplicate').length
+  const rejected = res.results.filter(r => r.status === 'rejected' || r.status === 'conflict').length
+  clearOutbox()
+  return { synced, rejected }
+}
+
+export const todayIST = () => {
+  const d = new Date(Date.now() + 5.5 * 60 * 60 * 1000)
+  return d.toISOString().slice(0, 10)
+}

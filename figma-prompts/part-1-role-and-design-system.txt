@@ -1,0 +1,17 @@
+HazriBook Figma Prompt - Part 1 of 8 (Role, Language, Design System)
+
+ROLE
+Senior product designer. Design Android app (360x800) and desktop web dashboard (1440x900) called HazriBook: labour/staff attendance, work and payment ledger for Indian building contractors (thekedar). Users: 40-60 yr old Hindi speakers using mid-range phones outdoors, one-handed, in sunlight. Feel: trusted khata book, simple, large, calm, zero clutter (like Khatabook/PagarBook, cleaner with bigger touch targets).
+
+LANGUAGE
+Bilingual labels: Hindi first, English small below/beside (eg: "आज की हाज़री" / Today's Hazri). Design so HI/EN toggle only swaps text. Natural Hinglish: Hazri, Paisa, Baaki, Peshgi.
+
+DESIGN SYSTEM (variables, styles, components first)
+Grid: 8 pt. Mobile side margin 16. Radius 12 (cards), 999 (chips). Min touch target 48x48. Soft shadow (1 level) on cards.
+Colors: Navy #1F3A5F (primary), Safety-orange #F28C28 (accent), Off-white #F7F5F2 (bg), White #FFFFFF (surface), Text #1A1A1A, Secondary #5B6470, Divider #E4E0D8.
+Money: Red #C62828 = Dena hai (contractor owes worker). Green #2E7D32 = Lena hai (worker took extra advance). Grey #6B7280 = settled.
+Status: Success #2E7D32, Warning #F9A825, Error #C62828, Info #1565C0.
+Hazri chips (always show number as text): 0 Absent = red outline on white; 0.5 = amber; 1 = green; 1.5 = teal #00897B; 2 = deep navy. Selected = solid fill, white text, check mark; unselected = white, colored border.
+Dark theme variables included; design light theme first.
+Typography: Mukta or Noto Sans + Noto Sans Devanagari. Number-large 32 bold, Title 22 semibold, Section 18 semibold, Body 16 regular, Caption 13. Tabular numerals for money. Indian grouping (₹1,25,000).
+Icons: outline 24 px, text label on primary actions.

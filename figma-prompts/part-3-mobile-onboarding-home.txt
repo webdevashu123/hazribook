@@ -1,0 +1,32 @@
+HazriBook Figma Prompt - Part 3 of 8 (Mobile Onboarding & Home)
+
+Frames: Android 360x800, light theme first, bilingual Hindi + English.
+
+02 ONBOARDING
+1. Splash: logo, tagline "हाज़री भी, हिसाब भी" / Hazri and hisaab, together.
+2. Language: two large cards Hindi / English, Continue button.
+3. Login (Google or Password):
+- Primary button: "Continue with Google"
+- Divider: "OR"
+- Input: Email or Mobile number (+91)
+- Input: Password with show/hide eye icon
+- Link: Forgot password?
+- Primary button: Login
+- Secondary links: "Create Account" and "Have an invite code?" (for munshi/accountant)
+Also include optional "Set 4-digit App Lock PIN" screen with Fingerprint toggle.
+4. Setup wizard (3 steps with progress dots):
+- Step (a): Business name
+- Step (b): First site name
+- Step (c): Add first worker (name, mobile, daily rate) or "Add later"
+Ends on Home empty state.
+
+03 CORE (part A)
+5. HOME:
+- Top bar: business name "Sharma Construction", site switcher chip, sync badge.
+- Hero card "आज की हाज़री" / Today's Hazri with two states:
+  Not marked: orange button "हाज़री लगाएं"
+  Marked: "38 present, 2 absent, ₹24,600"
+- Row of 3 stat tiles: Present today, Today's cost, Total baaki.
+- 4 large quick action tiles: Hazri, Paisa dena, Naya worker, Report.
+- "Baaki wale" list: top 5 workers sorted by balance.
+- Small "Needs attention" strip (visible only if sync failed).

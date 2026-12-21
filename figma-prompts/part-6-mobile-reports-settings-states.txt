@@ -1,0 +1,24 @@
+HazriBook Figma Prompt - Part 6 of 8 (Reports, Settings, States)
+
+Frames: Android 360x800, same HazriBook design system.
+
+05 REPORTS AND SHARING
+16. REPORTS HOME: cards for Worker statement, Site summary, Muster roll, Outstanding, Payment receipt.
+17. STATEMENT PREVIEW: PDF preview, HI/EN toggle, period chip, editable WhatsApp message box showing Hazri, Kamayi, Bonus, Paid/Advance/Deduction, Baaki. Big buttons: "WhatsApp par bhejein" (green, chat-style icon, not exact logo), "Other apps", "Save in phone".
+18. Share states: generating progress, WhatsApp missing (share sheet fallback), success toast.
+
+06 SETTINGS AND STATES
+19. MORE tab: Sites, Team, Settings, Backup status, Help, Language, Logout.
+20. SETTINGS: pay cycle, OT multiplier (default 2), monthly divisor (26, 30, actual), backdate days, rounding, 4-digit PIN / fingerprint lock, language (HI / EN / Hinglish).
+21. TEAM: user list with role chips (Owner, Munshi, Accountant). "Generate Invite Code" creates 6-char code + join link with role picker, Copy and "Share on WhatsApp" buttons, active/expired status, revoke member.
+22. SYNC AND BACKUP: last synced time, items waiting, "Needs attention" list with reason (eg: "Entry is inside a closed settlement") and Retry.
+23. STATE PACK for key screens:
+- Loading skeleton
+- Empty state (illustration + one action)
+- No internet banner (calm, data safe)
+- Error with Retry
+- Permission denied (contacts)
+- Session expired (re-login with Google or password)
+- App update available
+- PIN lock screen (4-digit + fingerprint)
+- Storage full

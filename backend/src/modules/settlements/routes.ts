@@ -1,0 +1,364 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { withOrgTransaction, recordAuditLog, recordChangeLog } from '../../db/context';
+import { requireAuth, requirePermission } from '../../middleware/auth';
+import { validateBody } from '../../middleware/validate';
+import { calculateLedgerBalance } from '../../calc/engine';
+import { newId } from '../../lib/crypto';
+import { AppError } from '../../lib/errors';
+
+const router = Router();
+router.use(requireAuth);
+router.use(requirePermission('canManageSettlements'));
+
+const periodSchema = z.object({
+  period_start: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  period_end: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  site_id: z.string().uuid().optional(),
+  notes: z.string().max(400).optional(),
+});
+
+const closeSchema = z.object({
+  mark_all_paid: z.boolean().default(false),
+  mode: z.enum(['cash', 'upi', 'bank', 'cheque', 'other']).default('cash'),
+});
+
+async function computeSettlementPreview(
+  tx: Parameters<Parameters<typeof withOrgTransaction>[1]>[0],
+  orgId: string,
+  periodStart: string,
+  periodEnd: string,
+  siteId?: string
+) {
+  if (periodEnd < periodStart) {
+    throw AppError.badRequest('INVALID_PERIOD', 'period_end must be on or after period_start.');
+  }
+
+  const wParams: unknown[] = [orgId];
+  const wWhere = ['w.org_id = $1', 'w.deleted_at is null'];
+  if (siteId) {
+    wParams.push(siteId);
+    wWhere.push(
+      `exists (select 1 from worker_sites ws where ws.worker_id = w.id and ws.site_id = $${wParams.length} and ws.deleted_at is null)`
+    );
+  }
+  const workersRes = await tx.query<{ id: string; name: string; category: string }>(
+    `select w.id, w.name, w.category from workers w where ${wWhere.join(' and ')} order by w.name asc`,
+    wParams
+  );
+
+  const lines = [];
+  let totalPayablePaise = 0;
+
+  for (const w of workersRes.rows) {
+    // Opening balance = everything BEFORE period_start
+    const prevAtt = await tx.query<{ s: string }>(
+      `select coalesce(sum(earned_paise), 0)::bigint as s from attendance
+       where org_id = $1 and worker_id = $2 and work_date < $3::date and deleted_at is null`,
+      [orgId, w.id, periodStart]
+    );
+    const prevPiece = await tx.query<{ s: string }>(
+      `select coalesce(sum(amount_paise), 0)::bigint as s from work_logs
+       where org_id = $1 and worker_id = $2 and counts_for_pay and work_date < $3::date and deleted_at is null`,
+      [orgId, w.id, periodStart]
+    );
+    const prevTxn = await tx.query<{ s: string }>(
+      `select coalesce(sum(case when direction = 'credit' then amount_paise else -amount_paise end), 0)::bigint as s
+       from transactions
+       where org_id = $1 and worker_id = $2 and txn_date < $3::date and deleted_at is null`,
+      [orgId, w.id, periodStart]
+    );
+    const openingPaise =
+      Number(prevAtt.rows[0].s) + Number(prevPiece.rows[0].s) + Number(prevTxn.rows[0].s);
+
+    // Period entries
+    const curAtt = await tx.query<{ earned_paise: string }>(
+      `select earned_paise from attendance
+       where org_id = $1 and worker_id = $2 and work_date between $3::date and $4::date and deleted_at is null`,
+      [orgId, w.id, periodStart, periodEnd]
+    );
+    const curPiece = await tx.query<{ amount_paise: string }>(
+      `select amount_paise from work_logs
+       where org_id = $1 and worker_id = $2 and counts_for_pay and work_date between $3::date and $4::date and deleted_at is null`,
+      [orgId, w.id, periodStart, periodEnd]
+    );
+    const curTxn = await tx.query<{ type: any; direction: any; amount_paise: string }>(
+      `select type, direction, amount_paise from transactions
+       where org_id = $1 and worker_id = $2 and txn_date between $3::date and $4::date and deleted_at is null`,
+      [orgId, w.id, periodStart, periodEnd]
+    );
+
+    const calc = calculateLedgerBalance({
+      openingPaise,
+      attendanceEarningsPaise: curAtt.rows.map((x) => Number(x.earned_paise)),
+      pieceEarningsPaise: curPiece.rows.map((x) => Number(x.amount_paise)),
+      transactions: curTxn.rows.map((x) => ({
+        type: x.type,
+        direction: x.direction,
+        amountPaise: Number(x.amount_paise),
+      })),
+    });
+
+    totalPayablePaise += calc.balancePaise;
+    lines.push({
+      worker_id: w.id,
+      worker_name: w.name,
+      category: w.category,
+      opening_paise: calc.openingPaise,
+      earned_paise: calc.earnedPaise,
+      bonus_paise: calc.bonusPaise,
+      advances_paise: calc.advancesPaise,
+      payments_paise: calc.paymentsPaise,
+      deductions_paise: calc.deductionsPaise,
+      payable_paise: calc.balancePaise,
+    });
+  }
+
+  return {
+    period_start: periodStart,
+    period_end: periodEnd,
+    worker_count: lines.length,
+    total_payable_paise: totalPayablePaise,
+    lines,
+  };
+}
+
+/** POST /api/v1/settlements/preview */
+router.post('/settlements/preview', validateBody(periodSchema), async (req, res, next) => {
+  try {
+    const b = req.body as z.infer<typeof periodSchema>;
+    const preview = await withOrgTransaction(req.auth!.orgId, (tx) =>
+      computeSettlementPreview(tx, req.auth!.orgId, b.period_start, b.period_end, b.site_id)
+    );
+    res.json(preview);
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** POST /api/v1/settlements */
+router.post('/settlements', validateBody(periodSchema), async (req, res, next) => {
+  try {
+    const b = req.body as z.infer<typeof periodSchema>;
+    const data = await withOrgTransaction(req.auth!.orgId, async (tx) => {
+      const preview = await computeSettlementPreview(
+        tx,
+        req.auth!.orgId,
+        b.period_start,
+        b.period_end,
+        b.site_id
+      );
+
+      const settlementId = newId();
+      const sRes = await tx.query(
+        `insert into settlements (id, org_id, period_start, period_end, status, notes, created_by, updated_by)
+         values ($1, $2, $3::date, $4::date, 'open', $5, $6, $6)
+         returning id, period_start::text as period_start, period_end::text as period_end, status, notes, created_at`,
+        [settlementId, req.auth!.orgId, b.period_start, b.period_end, b.notes ?? null, req.auth!.userId]
+      );
+
+      for (const l of preview.lines) {
+        await tx.query(
+          `insert into settlement_lines (
+             id, org_id, settlement_id, worker_id, opening_paise, earned_paise,
+             bonus_paise, advances_paise, payments_paise, deductions_paise, payable_paise, paid_paise
+           ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 0)`,
+          [
+            newId(),
+            req.auth!.orgId,
+            settlementId,
+            l.worker_id,
+            l.opening_paise,
+            l.earned_paise,
+            l.bonus_paise,
+            l.advances_paise,
+            l.payments_paise,
+            l.deductions_paise,
+            l.payable_paise,
+          ]
+        );
+      }
+
+      await recordAuditLog(tx, {
+        orgId: req.auth!.orgId,
+        actorUserId: req.auth!.userId,
+        entity: 'settlement',
+        entityId: settlementId,
+        action: 'create',
+        newValue: { period_start: b.period_start, period_end: b.period_end, worker_count: preview.worker_count },
+      });
+
+      return { settlement: sRes.rows[0], lines: preview.lines };
+    });
+
+    res.status(201).json(data);
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** POST /api/v1/settlements/:id/close (optionally marks all payable paid + locks period!) */
+router.post('/settlements/:id/close', validateBody(closeSchema), async (req, res, next) => {
+  try {
+    const b = req.body as z.infer<typeof closeSchema>;
+    const data = await withOrgTransaction(req.auth!.orgId, async (tx) => {
+      const sRes = await tx.query<{ id: string; period_start: string; period_end: string; status: string }>(
+        `select id, period_start::text as period_start, period_end::text as period_end, status
+         from settlements where id = $1 and org_id = $2 and deleted_at is null`,
+        [req.params.id, req.auth!.orgId]
+      );
+      const settlement = sRes.rows[0];
+      if (!settlement) throw AppError.notFound('SETTLEMENT_NOT_FOUND', 'Settlement not found');
+      if (settlement.status === 'closed') {
+        throw AppError.conflict('ALREADY_CLOSED', 'Settlement period is already closed.');
+      }
+
+      let autoPaymentsCreated = 0;
+      if (b.mark_all_paid) {
+        const linesRes = await tx.query<{ id: string; worker_id: string; payable_paise: string }>(
+          `select id, worker_id, payable_paise from settlement_lines where settlement_id = $1 and org_id = $2`,
+          [settlement.id, req.auth!.orgId]
+        );
+        for (const l of linesRes.rows) {
+          const payable = Number(l.payable_paise);
+          if (payable > 0) {
+            const txnId = newId();
+            const txnIns = await tx.query(
+              `insert into transactions (
+                 id, org_id, worker_id, txn_date, type, direction, amount_paise, mode, note, settlement_id, created_by
+               ) values ($1, $2, $3, $4::date, 'payment', 'debit', $5, $6, $7, $8, $9)
+               returning *`,
+              [
+                txnId,
+                req.auth!.orgId,
+                l.worker_id,
+                settlement.period_end,
+                payable,
+                b.mode,
+                `Final settlement (${settlement.period_start} to ${settlement.period_end})`,
+                settlement.id,
+                req.auth!.userId,
+              ]
+            );
+            await tx.query(`update settlement_lines set paid_paise = $1 where id = $2`, [payable, l.id]);
+            await recordChangeLog(tx, {
+              orgId: req.auth!.orgId,
+              entity: 'transaction',
+              entityId: txnId,
+              action: 'upsert',
+              rev: 1,
+              data: txnIns.rows[0],
+            });
+            autoPaymentsCreated++;
+          }
+        }
+      }
+
+      // Lock all attendance & transactions inside the closed period
+      const attLock = await tx.query(
+        `update attendance set state = 'locked', settlement_id = $1, rev = rev + 1, updated_at = now()
+         where org_id = $2 and work_date between $3::date and $4::date and deleted_at is null`,
+        [settlement.id, req.auth!.orgId, settlement.period_start, settlement.period_end]
+      );
+      await tx.query(
+        `update transactions set settlement_id = $1
+         where org_id = $2 and txn_date between $3::date and $4::date and settlement_id is null and deleted_at is null`,
+        [settlement.id, req.auth!.orgId, settlement.period_start, settlement.period_end]
+      );
+      await tx.query(
+        `update work_logs set settlement_id = $1
+         where org_id = $2 and work_date between $3::date and $4::date and settlement_id is null and deleted_at is null`,
+        [settlement.id, req.auth!.orgId, settlement.period_start, settlement.period_end]
+      );
+
+      const closed = await tx.query(
+        `update settlements set status = 'closed', closed_by = $1, closed_at = now(), rev = rev + 1, updated_at = now()
+         where id = $2 and org_id = $3
+         returning id, period_start::text as period_start, period_end::text as period_end, status, closed_at`,
+        [req.auth!.userId, settlement.id, req.auth!.orgId]
+      );
+
+      await recordAuditLog(tx, {
+        orgId: req.auth!.orgId,
+        actorUserId: req.auth!.userId,
+        entity: 'settlement',
+        entityId: settlement.id,
+        action: 'close',
+        newValue: { locked_attendance_rows: attLock.rowCount, auto_payments_created: autoPaymentsCreated },
+      });
+
+      return {
+        settlement: closed.rows[0],
+        locked_attendance_rows: attLock.rowCount,
+        auto_payments_created: autoPaymentsCreated,
+      };
+    });
+
+    res.json(data);
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** GET /api/v1/settlements */
+router.get('/settlements', async (req, res, next) => {
+  try {
+    const rows = await withOrgTransaction(req.auth!.orgId, async (tx) => {
+      const r = await tx.query(
+        `select s.id, s.period_start::text as period_start, s.period_end::text as period_end,
+                s.status, s.notes, s.closed_at, s.created_at,
+                (select count(*)::int from settlement_lines sl where sl.settlement_id = s.id) as worker_count,
+                coalesce((select sum(sl.payable_paise) from settlement_lines sl where sl.settlement_id = s.id), 0)::bigint as total_payable_paise
+         from settlements s
+         where s.org_id = $1 and s.deleted_at is null
+         order by s.period_end desc, s.created_at desc`,
+        [req.auth!.orgId]
+      );
+      return r.rows.map((x) => ({ ...x, total_payable_paise: Number(x.total_payable_paise) }));
+    });
+    res.json({ settlements: rows });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** GET /api/v1/settlements/:id */
+router.get('/settlements/:id', async (req, res, next) => {
+  try {
+    const data = await withOrgTransaction(req.auth!.orgId, async (tx) => {
+      const sRes = await tx.query(
+        `select id, period_start::text as period_start, period_end::text as period_end,
+                status, notes, closed_by, closed_at, created_at
+         from settlements where id = $1 and org_id = $2 and deleted_at is null`,
+        [req.params.id, req.auth!.orgId]
+      );
+      if (!sRes.rows[0]) throw AppError.notFound('SETTLEMENT_NOT_FOUND', 'Settlement not found');
+      const linesRes = await tx.query(
+        `select sl.*, w.name as worker_name, w.category
+         from settlement_lines sl join workers w on w.id = sl.worker_id
+         where sl.settlement_id = $1 and sl.org_id = $2
+         order by w.name asc`,
+        [req.params.id, req.auth!.orgId]
+      );
+      return {
+        settlement: sRes.rows[0],
+        lines: linesRes.rows.map((l) => ({
+          ...l,
+          opening_paise: Number(l.opening_paise),
+          earned_paise: Number(l.earned_paise),
+          bonus_paise: Number(l.bonus_paise),
+          advances_paise: Number(l.advances_paise),
+          payments_paise: Number(l.payments_paise),
+          deductions_paise: Number(l.deductions_paise),
+          payable_paise: Number(l.payable_paise),
+          paid_paise: Number(l.paid_paise),
+        })),
+      };
+    });
+    res.json(data);
+  } catch (err) {
+    next(err);
+  }
+});
+
+export default router;

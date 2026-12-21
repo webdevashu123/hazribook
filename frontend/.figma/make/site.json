@@ -1,0 +1,10 @@
+{
+  "description": "Track worker attendance, daily work, advances, and payments in one simple ledger built for Indian building contractors.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}

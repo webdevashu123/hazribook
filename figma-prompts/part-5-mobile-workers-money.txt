@@ -1,0 +1,14 @@
+HazriBook Figma Prompt - Part 5 of 8 (Mobile Workers & Money)
+
+Frames: Android 360x800, same HazriBook design system and sample data.
+
+03 CORE (part C - WORKERS)
+9. WORKERS LIST: search, filter chips (Site, Category, Baaki). Row: avatar, name, category, rate, balance pill (red/green/grey), circular Call (green) and WhatsApp buttons. Sort: name, balance. FAB "+ Naya worker".
+10. ADD WORKER: quick mode (name, mobile, category segmented, daily rate, "Purani baaki" opening balance with toggle: Humein dena hai / Worker se lena hai). Expandable "More details": photo, joining date, address, ID type + photo (last 4 digits only), UPI, bank, emergency contact, notes.
+11. WORKER PROFILE: photo, name, mobile, category, rate. Giant balance with "Baaki / Dena hai" (red) or "Advance / Lena hai" (green). Actions: Call, WhatsApp, Share PDF. Tabs: Hazri (calendar + totals), Kaam (work log), Paisa (ledger), Documents. FAB "+ Paisa".
+
+04 MONEY
+12. PAISA HOME: summary cards (Total baaki, Advance this month, Paid this month), recent transactions, filter by type.
+13. ADD PAISA: segmented type (Advance / Payment / Deduction / Bonus). Giant ₹ display + numeric keypad. Date chip (today), mode chips (Cash, UPI, Bank), note, optional receipt photo. Live preview: "New balance after this: ₹X". Save button -> toast with UNDO (10 s).
+14. LEDGER: date-wise rows with icon, description ("Hazri 1.5", "Advance - cash"), credit/debit columns, running balance. Opening balance on top, period filter, Share PDF button.
+15. SETTLEMENT: period picker (week, fortnight, month, custom). Rows with Earned, Advance, Deduction, Payable. Tap to pay, "Mark all paid" with mode, "Close period" lock confirmation dialog.

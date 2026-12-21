@@ -1,0 +1,27 @@
+HazriBook Figma Prompt - Part 8 of 8 (PDF Templates, Flows, Quality)
+
+08 PDF TEMPLATES (A4 595x842, Hindi + English, print-friendly B&W safe)
+1. WORKER STATEMENT (1-2 pages):
+- Header: "Sharma Construction", logo slot, title, period (Dec 2026), generated date.
+- Worker block: photo, name, mobile, category, site, day rate.
+- Month calendar: 1 cell per date (1, 1.5, 2, 0.5, A, L, WO), light tint + legend, totals (days worked, units, absent).
+- Work done table: date, work type, qty, unit.
+- Earnings table: units x rate, OT hours, piece work, bonus, subtotal.
+- Payments/advances table: date, type, mode, amount, note.
+- Balance box: opening, earned, bonus, paid, advances, deductions, large bold "Baaki / Balance Due".
+- Footer: Worker & Contractor signature lines, page number, statement ID.
+2. Payment receipt (half-page): date, amount, mode, running balance, signature line.
+3. Site summary: hazri units and labour cost per worker, site total.
+4. Muster roll (landscape A4): worker-by-day grid with totals.
+
+09 PROTOTYPE FLOWS
+- Login (Google/Password) -> Setup wizard -> Home
+- Home -> Hazri sheet -> Save -> Hazri Saved
+- Workers -> Profile -> Add Paisa -> Ledger (UNDO toast)
+- Profile -> Share PDF -> Preview -> WhatsApp share
+- More -> Settlement -> Close period lock dialog
+
+QUALITY BAR
+Auto layout, constraints, variants everywhere. Clean layer names. WCAG AA contrast on chips and buttons. Hazri chips distinguishable without color (number + check mark). Hindi text size >= English. One primary action per screen. Zero clutter; simple illustration only for empty states.
+
+All 8 parts complete. Generate the full HazriBook design system and screens now.

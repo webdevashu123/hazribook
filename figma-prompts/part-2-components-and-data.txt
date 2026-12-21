@@ -1,0 +1,45 @@
+HazriBook Figma Prompt - Part 2 of 8 (Components, Sample Data, Pages)
+
+COMPONENTS (variants and states)
+- Primary button (56 high, full width)
+- Secondary button, Text button, Icon button with label
+- Bottom nav (5 tabs: Home, Hazri, Workers, Paisa, More)
+- App bar with back and action
+- Search field
+- Worker row card
+- Hazri chip group (0, 0.5, 1, 1.5, 2 + more)
+- Balance pill (red / green / grey)
+- Sync badge (Synced, Waiting N, Problem)
+- Date strip (prev, date, next, calendar)
+- Amount keypad (big numeric pad with ₹ display)
+- Bottom sheet, Dialog (confirm / destructive)
+- Toast with UNDO (10 s)
+- Empty state (illustration + one action)
+- Skeleton loader, Offline banner (calm, data safe)
+- Form fields with error text
+- Segmented control, Tabs
+- Avatar with initials fallback, FAB
+
+AUTH MODEL
+Use password and Google login only (zero SMS OTP anywhere): Continue with Google button, Email or Mobile + Password login, optional 4-digit App Lock PIN / Fingerprint, and WhatsApp Invite Code/Link for team members.
+
+SAMPLE DATA (realistic throughout)
+Business: Sharma Construction. Date: Mon 21 Dec 2026. Site: Green Valley Phase 2. Total: 40 workers on site.
+- Ramesh Kumar (Mistri, ₹600/day, balance ₹5,600 owed)
+- Suresh Yadav (Majdoor, ₹500/day, owed ₹2,300)
+- Mohd. Irfan (Painter, ₹700/day, advance excess ₹1,200)
+- Sunita Devi (Helper, ₹450/day, owed ₹0)
+- Pappu Singh (Majdoor, ₹500/day, owed ₹3,750)
+- Anil Verma (Site supervisor, monthly ₹18,000)
+
+PAGES TO CREATE
+00 Cover and flow map
+01 Design system
+02 Mobile onboarding
+03 Mobile core (Home, Hazri, Workers)
+04 Mobile money
+05 Mobile reports and sharing
+06 Mobile settings and states
+07 Desktop web (1440x900)
+08 PDF templates (A4 595x842)
+09 Prototype flows

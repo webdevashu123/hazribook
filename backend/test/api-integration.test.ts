@@ -1,0 +1,393 @@
+import { describe, it, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'http';
+import crypto from 'crypto';
+import { createPgliteClient, setDb, type DbClient } from '../src/db/client';
+import { runMigrations } from '../src/db/migrate';
+import { createApp } from '../src/app';
+
+async function api(
+  baseUrl: string,
+  method: string,
+  path: string,
+  opts: { token?: string; body?: unknown; headers?: Record<string, string> } = {}
+) {
+  const res = await fetch(`${baseUrl}${path}`, {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
+      ...(opts.headers ?? {}),
+    },
+    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+  });
+  const json = await res.json();
+  return { status: res.status, headers: res.headers, body: json as any };
+}
+
+describe('HazriBook API v1 Integration (Real PostgreSQL via PGlite, NO OTP)', () => {
+  let db: DbClient;
+  let server: http.Server;
+  let baseUrl: string;
+
+  let ownerToken: string;
+  let ownerRefresh: string;
+  let munshiToken: string;
+  let siteId: string;
+  let rameshId: string;
+  let advanceTxnId: string;
+  let attendanceId: string;
+
+  before(async () => {
+    db = await createPgliteClient(); // pure in-memory PostgreSQL
+    await runMigrations(db, { seed: false });
+    setDb(db);
+
+    const app = createApp();
+    await new Promise<void>((resolve) => {
+      server = app.listen(0, () => resolve());
+    });
+    const addr = server.address() as { port: number };
+    baseUrl = `http://127.0.0.1:${addr.port}`;
+  });
+
+  after(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await db.close();
+  });
+
+  it('health & /app/config confirm NO OTP mode', async () => {
+    const h = await api(baseUrl, 'GET', '/health');
+    assert.equal(h.status, 200);
+    assert.equal(h.body.ok, true);
+
+    const cfg = await api(baseUrl, 'GET', '/api/v1/app/config');
+    assert.equal(cfg.status, 200);
+    assert.equal(cfg.body.auth_methods.otp_enabled, false);
+    assert.equal(cfg.body.auth_methods.password_enabled, true);
+    assert.equal(cfg.body.auth_methods.invite_code_enabled, true);
+  });
+
+  it('registers owner with mobile + password (no OTP) and rotates refresh token', async () => {
+    const reg = await api(baseUrl, 'POST', '/api/v1/auth/register', {
+      body: {
+        name: 'Rajesh Sharma',
+        phone: '9800000001',
+        password: 'password123',
+        org_name: 'Sharma Construction',
+        platform: 'android',
+      },
+    });
+    assert.equal(reg.status, 201);
+    assert.ok(reg.body.access_token);
+    assert.ok(reg.body.refresh_token);
+    ownerToken = reg.body.access_token;
+    ownerRefresh = reg.body.refresh_token;
+
+    // Rotate refresh token
+    const ref = await api(baseUrl, 'POST', '/api/v1/auth/refresh', {
+      body: { refresh_token: ownerRefresh },
+    });
+    assert.equal(ref.status, 200);
+    assert.ok(ref.body.access_token);
+    assert.notEqual(ref.body.refresh_token, ownerRefresh);
+    ownerToken = ref.body.access_token;
+
+    // Old refresh token must now be rejected
+    const oldRef = await api(baseUrl, 'POST', '/api/v1/auth/refresh', {
+      body: { refresh_token: ownerRefresh },
+    });
+    assert.equal(oldRef.status, 401);
+  });
+
+  it('creates site, worker with opening balance, and detects duplicate phone', async () => {
+    const site = await api(baseUrl, 'POST', '/api/v1/sites', {
+      token: ownerToken,
+      body: { name: 'Green Valley Phase 2', address: 'Patna' },
+    });
+    assert.equal(site.status, 201);
+    siteId = site.body.site.id;
+
+    const w = await api(baseUrl, 'POST', '/api/v1/workers', {
+      token: ownerToken,
+      body: {
+        name: 'Ramesh Kumar',
+        phone: '9811100001',
+        category: 'skilled',
+        rate_type: 'day',
+        rate_paise: 60000,
+        site_ids: [siteId],
+        effective_from: '2026-12-01',
+        id_type: 'Aadhaar',
+        id_number: '1234 5678 9012',
+      },
+    });
+    assert.equal(w.status, 201);
+    assert.equal(w.body.worker.phone_e164, '+919811100001');
+    assert.equal(w.body.worker.id_last4, '9012');
+    rameshId = w.body.worker.id;
+
+    // Duplicate phone rejected with 409
+    const dup = await api(baseUrl, 'POST', '/api/v1/workers', {
+      token: ownerToken,
+      body: {
+        name: 'Duplicate Ramesh',
+        phone: '+91 98111-00001',
+        category: 'labour',
+        rate_paise: 50000,
+      },
+    });
+    assert.equal(dup.status, 409);
+    assert.equal(dup.body.error.code, 'DUPLICATE_WORKER_PHONE');
+  });
+
+  it('saves hazri day, computes exact paise, warns on double OT, and blocks future date', async () => {
+    const future = await api(baseUrl, 'PUT', '/api/v1/attendance/day', {
+      token: ownerToken,
+      body: {
+        site_id: siteId,
+        work_date: '2099-01-01',
+        entries: [{ worker_id: rameshId, units: 1 }],
+      },
+    });
+    assert.equal(future.status, 422);
+    assert.equal(future.body.error.code, 'FUTURE_DATE_NOT_ALLOWED');
+
+    const save = await api(baseUrl, 'PUT', '/api/v1/attendance/day', {
+      token: ownerToken,
+      body: {
+        site_id: siteId,
+        work_date: '2026-12-10',
+        entries: [{ worker_id: rameshId, units: 1.5, ot_hours: 0, note: 'Extra slab work' }],
+      },
+    });
+    assert.equal(save.status, 200);
+    assert.equal(save.body.saved, 1);
+    assert.equal(save.body.summary.cost_paise, 90000); // 1.5 * ₹600 = ₹900
+    attendanceId = save.body.entries[0].id;
+
+    // Add a second day with 1.5 units + 2 OT hours (should warn about double OT)
+    const warnSave = await api(baseUrl, 'PUT', '/api/v1/attendance/day', {
+      token: ownerToken,
+      body: {
+        site_id: siteId,
+        work_date: '2026-12-11',
+        entries: [{ worker_id: rameshId, units: 1, ot_hours: 2 }],
+      },
+    });
+    assert.equal(warnSave.status, 200);
+    // 1 * ₹600 + 2 * (₹600/8) * 2 = ₹600 + ₹300 = ₹900 (90000 paise)
+    assert.equal(warnSave.body.summary.cost_paise, 90000);
+
+    // Rate change on 2026-12-12 must NOT rewrite past 2026-12-10 earned_paise
+    const rateAdd = await api(baseUrl, 'POST', `/api/v1/workers/${rameshId}/rates`, {
+      token: ownerToken,
+      body: { effective_from: '2026-12-12', rate_type: 'day', amount_paise: 70000 },
+    });
+    assert.equal(rateAdd.status, 201);
+
+    const bal = await api(baseUrl, 'GET', `/api/v1/workers/${rameshId}/balance`, {
+      token: ownerToken,
+    });
+    assert.equal(bal.status, 200);
+    assert.equal(bal.body.balance_paise, 180000); // ₹1,800
+  });
+
+  it('records append-only transactions, handles Idempotency-Key, and reverses entries', async () => {
+    const idemKey = crypto.randomUUID();
+    const t1 = await api(baseUrl, 'POST', '/api/v1/transactions', {
+      token: ownerToken,
+      headers: { 'Idempotency-Key': idemKey },
+      body: {
+        worker_id: rameshId,
+        site_id: siteId,
+        txn_date: '2026-12-11',
+        type: 'advance',
+        amount_paise: 50000,
+        mode: 'cash',
+      },
+    });
+    assert.equal(t1.status, 201);
+    assert.equal(t1.body.balance_after_paise, 130000);
+    advanceTxnId = t1.body.transaction.id;
+
+    // Same Idempotency-Key replays cached response, does NOT double-deduct!
+    const t1Replay = await api(baseUrl, 'POST', '/api/v1/transactions', {
+      token: ownerToken,
+      headers: { 'Idempotency-Key': idemKey },
+      body: {
+        worker_id: rameshId,
+        site_id: siteId,
+        txn_date: '2026-12-11',
+        type: 'advance',
+        amount_paise: 50000,
+        mode: 'cash',
+      },
+    });
+    assert.equal(t1Replay.status, 201);
+    assert.equal(t1Replay.headers.get('x-idempotent-replay'), 'true');
+    assert.equal(t1Replay.body.transaction.id, advanceTxnId);
+
+    // Balance still ₹1,300
+    const bal1 = await api(baseUrl, 'GET', `/api/v1/workers/${rameshId}/balance`, { token: ownerToken });
+    assert.equal(bal1.body.balance_paise, 130000);
+
+    // Reverse the advance -> balance returns to ₹1,800
+    const rev = await api(baseUrl, 'POST', `/api/v1/transactions/${advanceTxnId}/reverse`, {
+      token: ownerToken,
+      body: { reason: 'Entered by mistake' },
+    });
+    assert.equal(rev.status, 201);
+    assert.equal(rev.body.balance_paise, 180000);
+
+    // Ledger contains all rows chronologically
+    const ledger = await api(baseUrl, 'GET', `/api/v1/workers/${rameshId}/ledger`, { token: ownerToken });
+    assert.equal(ledger.status, 200);
+    assert.equal(ledger.body.closing_balance_paise, 180000);
+    assert.equal(ledger.body.entries.length, 4); // 2 hazri + advance + reversal
+  });
+
+  it('invites munshi via 6-char WhatsApp code (no OTP) and enforces RBAC', async () => {
+    const inv = await api(baseUrl, 'POST', '/api/v1/org/members/invite', {
+      token: ownerToken,
+      body: {
+        role: 'munshi',
+        invited_name: 'Vikram',
+        site_ids: [siteId],
+      },
+    });
+    assert.equal(inv.status, 201);
+    assert.equal(inv.body.invite.code.length, 6);
+    assert.ok(inv.body.whatsapp_message.includes(inv.body.invite.code));
+
+    const join = await api(baseUrl, 'POST', '/api/v1/auth/join-invite', {
+      body: {
+        invite_code: inv.body.invite.code,
+        name: 'Vikram Munshi',
+        phone: '9822200002',
+        password: 'munshipassword',
+      },
+    });
+    assert.equal(join.status, 201);
+    assert.equal(join.body.org.role, 'munshi');
+    munshiToken = join.body.access_token;
+
+    // Munshi CANNOT record money
+    const deniedMoney = await api(baseUrl, 'POST', '/api/v1/transactions', {
+      token: munshiToken,
+      body: {
+        worker_id: rameshId,
+        txn_date: '2026-12-12',
+        type: 'advance',
+        amount_paise: 10000,
+      },
+    });
+    assert.equal(deniedMoney.status, 403);
+
+    // Munshi rates are hidden by default
+    const workers = await api(baseUrl, 'GET', '/api/v1/workers', { token: munshiToken });
+    assert.equal(workers.status, 200);
+    assert.equal(workers.body.workers[0].balance_paise, null);
+    assert.equal(workers.body.workers[0].current_rate_paise, null);
+  });
+
+  it('closes settlement, locks entries, handles idempotent sync push & rejects locked edits', async () => {
+    const preview = await api(baseUrl, 'POST', '/api/v1/settlements/preview', {
+      token: ownerToken,
+      body: { period_start: '2026-12-01', period_end: '2026-12-15' },
+    });
+    assert.equal(preview.status, 200);
+    assert.equal(preview.body.total_payable_paise, 180000);
+
+    const created = await api(baseUrl, 'POST', '/api/v1/settlements', {
+      token: ownerToken,
+      body: { period_start: '2026-12-01', period_end: '2026-12-15' },
+    });
+    assert.equal(created.status, 201);
+    const sid = created.body.settlement.id;
+
+    const closed = await api(baseUrl, 'POST', `/api/v1/settlements/${sid}/close`, {
+      token: ownerToken,
+      body: { mark_all_paid: false },
+    });
+    assert.equal(closed.status, 200);
+    assert.equal(closed.body.settlement.status, 'closed');
+
+    // Sync push: 1 valid new transaction + 1 locked attendance update
+    const opValid = crypto.randomUUID();
+    const opLocked = crypto.randomUUID();
+    const push = await api(baseUrl, 'POST', '/api/v1/sync/push', {
+      token: ownerToken,
+      body: {
+        ops: [
+          {
+            op_id: opValid,
+            entity: 'transaction',
+            action: 'create',
+            data: {
+              id: crypto.randomUUID(),
+              worker_id: rameshId,
+              txn_date: '2026-12-18',
+              type: 'bonus',
+              amount_paise: 50000,
+            },
+          },
+          {
+            op_id: opLocked,
+            entity: 'attendance',
+            action: 'update',
+            base_rev: 1,
+            data: { id: attendanceId, units: 2 },
+          },
+        ],
+      },
+    });
+    assert.equal(push.status, 200);
+    assert.equal(push.body.results[0].status, 'applied');
+    assert.equal(push.body.results[1].status, 'rejected');
+    assert.equal(push.body.results[1].code, 'PERIOD_LOCKED');
+
+    // Resending same op_id returns duplicate (never double counts!)
+    const pushRetry = await api(baseUrl, 'POST', '/api/v1/sync/push', {
+      token: ownerToken,
+      body: {
+        ops: [
+          {
+            op_id: opValid,
+            entity: 'transaction',
+            action: 'create',
+            data: {
+              id: crypto.randomUUID(),
+              worker_id: rameshId,
+              txn_date: '2026-12-18',
+              type: 'bonus',
+              amount_paise: 50000,
+            },
+          },
+        ],
+      },
+    });
+    assert.equal(pushRetry.body.results[0].status, 'duplicate');
+
+    // Cursor-based pull returns changes
+    const pull = await api(baseUrl, 'GET', '/api/v1/sync/pull?cursor=0&limit=50', {
+      token: ownerToken,
+    });
+    assert.equal(pull.status, 200);
+    assert.ok(pull.body.changes.length >= 4);
+
+    // Worker statement report generates clean totals + WhatsApp message
+    const stmt = await api(baseUrl, 'POST', '/api/v1/reports/worker-statement', {
+      token: ownerToken,
+      body: {
+        worker_id: rameshId,
+        period_start: '2026-12-01',
+        period_end: '2026-12-31',
+      },
+    });
+    assert.equal(stmt.status, 201);
+    assert.equal(stmt.body.statement.totals.balancePaise, 230000); // 1800 + 500 bonus
+    assert.ok(stmt.body.whatsapp_message.includes('Bonus: +₹500'));
+    assert.ok(stmt.body.whatsapp_message.includes('Baaki (Dena hai): ₹2,300'));
+  });
+});

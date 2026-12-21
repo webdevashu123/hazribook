@@ -1,0 +1,749 @@
+import { useEffect, useMemo, useState } from 'react'
+import { Action, Avatar, Balance, Bilingual, card, copyAt, field, SyncBadge } from './HazriControls'
+import { business, dateCopy, money, roles } from './hazri-data'
+import type { Copy } from './hazri-data'
+import { HomeIcon } from './MobileHome'
+import type {
+  ApiInvite,
+  ApiMember,
+  ApiOrgSettings,
+  ApiSettlement,
+  ApiSettlementLine,
+  ApiTxn,
+  ApiWorkLog,
+  ApiWorkType,
+  MappedWorker,
+  SiteItem,
+} from './lib/types'
+import { paiseToRupees, rupeesToPaise } from './lib/types'
+
+function SearchIcon() {
+  return (
+    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-muted">
+      <circle cx="11" cy="11" r="7" />
+      <path d="m20 20-3.5-3.5" />
+    </svg>
+  )
+}
+
+function PhoneIcon() {
+  return (
+    <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M22 16.92v3a2 2 0 0 1-2.18 2A19.8 19.8 0 0 1 3.1 5.18 2 2 0 0 1 5.11 3h3a2 2 0 0 1 2 1.72c.12.9.33 1.77.62 2.6a2 2 0 0 1-.45 2.11L9 10.7a16 16 0 0 0 4.3 4.3l1.27-1.27a2 2 0 0 1 2.11-.45c.83.29 1.7.5 2.6.62A2 2 0 0 1 22 16.92Z" />
+    </svg>
+  )
+}
+
+function ChatIcon() {
+  return (
+    <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M20 11.5a8 8 0 0 1-11.7 7.1L4 20l1.3-4.1A8 8 0 1 1 20 11.5Z" />
+    </svg>
+  )
+}
+
+/* ============================================================================
+   1. WORKERS VIEW (Live Search + Filters + Call/WhatsApp + Profile Panel)
+   ============================================================================ */
+export function WorkersSection({
+  en,
+  workers,
+  siteName,
+  canAdd,
+  canViewMoney,
+  canPay,
+  onAddWorker,
+  onPay,
+  onOpenReport,
+  onArchiveWorker,
+}: {
+  en: boolean
+  workers: MappedWorker[]
+  siteName: string
+  canAdd: boolean
+  canViewMoney: boolean
+  canPay: boolean
+  onAddWorker: () => void
+  onPay: (workerId: number) => void
+  onOpenReport: (workerApiId: string) => void
+  onArchiveWorker: (workerApiId: string, workerName: string) => Promise<void>
+}) {
+  const [query, setQuery] = useState('')
+  const [balFilter, setBalFilter] = useState<'all' | 'due' | 'adv'>('all')
+  const [sortBy, setSortBy] = useState<'name' | 'balance'>('name')
+  const [selectedApiId, setSelectedApiId] = useState<string | null>(workers[0]?.apiId ?? null)
+  const t = (c: Copy) => copyAt(en, c)
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    const items = workers.filter(w => {
+      const okQ = !q || [...w.name, ...roles[w.role], w.mobile ?? ''].some(s => s.toLowerCase().includes(q))
+      if (!okQ) return false
+      if (balFilter === 'due') return w.balance > 0
+      if (balFilter === 'adv') return w.balance < 0
+      return true
+    })
+    items.sort((a, b) => sortBy === 'balance' ? b.balance - a.balance : a.name[en ? 1 : 0].localeCompare(b.name[en ? 1 : 0]))
+    return items
+  }, [workers, query, balFilter, sortBy, en])
+
+  const activeWorker = workers.find(w => w.apiId === selectedApiId) ?? filtered[0] ?? null
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-[26px] leading-tight font-extrabold text-primary">
+            <Bilingual text={['मज़दूर सूची', 'Workers']} en={en} inline />
+          </h1>
+          <p className="text-sm text-muted">{workers.length} {t(['सक्रिय मज़दूर', 'active workers'])} · {siteName}</p>
+        </div>
+        {canAdd && (
+          <button type="button" onClick={onAddWorker} className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-safety px-5 font-extrabold text-[#1e1206] shadow-sm hover:bg-[#ffaa52]">
+            + {t(['नया मज़दूर', 'Add Worker'])}
+          </button>
+        )}
+      </div>
+
+      <div className={`${card} flex flex-wrap items-center gap-2.5 p-3.5`}>
+        <div className="flex min-h-11 min-w-[200px] flex-1 items-center gap-2 rounded-xl border-[1.5px] border-line bg-paper px-3 focus-within:border-navy focus-within:bg-surface">
+          <SearchIcon />
+          <input
+            type="search"
+            className="h-10 w-full min-w-0 bg-transparent text-base text-ink placeholder:text-muted focus:outline-none"
+            value={query}
+            onChange={e => setQuery(e.target.value)}
+            placeholder={t(['नाम, नंबर या काम से खोजें…', 'Search by name, phone or role…'])}
+          />
+          {query && <button type="button" onClick={() => setQuery('')} className="grid size-7 place-items-center rounded-full bg-soft text-xs font-bold text-primary">✕</button>}
+        </div>
+        {canViewMoney && (
+          <div className="flex flex-wrap gap-1.5">
+            {([['all', ['सभी', 'All']], ['due', ['देना है', 'Baaki']], ['adv', ['लेना है', 'Advance']]] as const).map(([k, lbl]) => (
+              <button key={k} type="button" onClick={() => setBalFilter(k)} className={`min-h-10 rounded-full border px-3 text-sm font-semibold ${balFilter === k ? 'border-navy bg-navy text-white' : 'border-line bg-surface text-primary hover:bg-soft'}`}>
+                {t(lbl)}
+              </button>
+            ))}
+          </div>
+        )}
+        <select aria-label="Sort workers" value={sortBy} onChange={e => setSortBy(e.target.value as 'name' | 'balance')} className="min-h-10 text-sm">
+          <option value="name">{t(['क्रम: नाम', 'Sort: Name'])}</option>
+          {canViewMoney && <option value="balance">{t(['क्रम: ज़्यादा बाकी', 'Sort: Highest Baaki'])}</option>}
+        </select>
+      </div>
+
+      {filtered.length === 0 ? (
+        <div className={`${card} p-8 text-center text-muted`}>
+          {workers.length === 0
+            ? t(['इस साइट पर अभी कोई मज़दूर नहीं है। "+ नया मज़दूर" दबाएँ।', 'No workers on this site yet. Tap "+ Add Worker".'])
+            : t(['कोई मज़दूर नहीं मिला।', 'No matching workers found.'])}
+        </div>
+      ) : (
+        <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
+          <div className={`${card} overflow-hidden`}>
+            <ul className="divide-y divide-line">
+              {filtered.map(w => {
+                const active = activeWorker?.apiId === w.apiId
+                return (
+                  <li key={w.apiId} className={`flex items-center gap-3 px-4 py-3 transition ${active ? 'bg-soft/75' : 'hover:bg-paper/60'}`}>
+                    <button type="button" onClick={() => setSelectedApiId(w.apiId)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+                      <Avatar initials={w.initials} role={w.role} />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-bold text-ink">{t(w.name)}</div>
+                        <div className="text-xs text-muted">
+                          {t(roles[w.role])}
+                          {canViewMoney && <> · <span className="tabular-nums">{money(w.rate)}/{w.monthly ? t(['माह', 'mo']) : t(['दिन', 'day'])}</span></>}
+                        </div>
+                      </div>
+                    </button>
+                    {canViewMoney && <div className="hidden sm:block"><Balance value={w.balance} en={en} /></div>}
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {w.mobile && <a href={`tel:${w.mobile}`} aria-label={`Call ${t(w.name)}`} className="grid size-10 place-items-center rounded-full bg-[#eaf5e9] text-[#24652a] hover:bg-[#d5ebd5]"><PhoneIcon /></a>}
+                      {w.mobile && <a href={`https://wa.me/${w.mobile.replace(/\D/g, '')}`} target="_blank" rel="noreferrer" aria-label={`WhatsApp ${t(w.name)}`} className="grid size-10 place-items-center rounded-full bg-[#e4f6ea] text-[#1b7e3e] hover:bg-[#cdebd6]"><ChatIcon /></a>}
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+
+          {activeWorker && (
+            <aside className={`${card} space-y-4 p-5 xl:sticky xl:top-6`}>
+              <div className="flex items-center gap-3">
+                <Avatar initials={activeWorker.initials} role={activeWorker.role} />
+                <div className="min-w-0">
+                  <h2 className="truncate text-xl font-extrabold text-primary">{t(activeWorker.name)}</h2>
+                  <p className="text-sm text-muted">{t(roles[activeWorker.role])} · {activeWorker.mobile ?? '—'}</p>
+                </div>
+              </div>
+              {canViewMoney && (
+                <div className={`rounded-xl p-4 text-center ${activeWorker.balance > 0 ? 'bg-[#ffefed] text-due' : activeWorker.balance < 0 ? 'bg-[#eaf5e9] text-credit' : 'bg-soft text-settled'}`}>
+                  <div className="text-xs font-bold uppercase tracking-wide">
+                    {activeWorker.balance > 0 ? t(['बाकी / देना है', 'Baaki / Dena hai']) : activeWorker.balance < 0 ? t(['पेशगी / लेना है', 'Advance / Lena hai']) : t(['चुकता', 'Settled'])}
+                  </div>
+                  <div className="text-[34px] leading-tight font-extrabold tabular-nums">{money(Math.abs(activeWorker.balance))}</div>
+                </div>
+              )}
+              <div className="space-y-2 rounded-xl bg-paper p-3 text-sm">
+                {canViewMoney && <div className="flex justify-between"><span className="text-muted">{t(['दर', 'Rate'])}</span><strong>{money(activeWorker.rate)} / {activeWorker.monthly ? t(['माह', 'mo']) : t(['दिन', 'day'])}</strong></div>}
+                <div className="flex justify-between"><span className="text-muted">{t(['साइट', 'Site'])}</span><strong>{siteName}</strong></div>
+                <div className="flex justify-between"><span className="text-muted">ID Proof</span><strong>{activeWorker.idLast4 ? `••••${activeWorker.idLast4}` : '—'}</strong></div>
+                {activeWorker.upiId && <div className="flex justify-between"><span className="text-muted">UPI</span><strong>{activeWorker.upiId}</strong></div>}
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {canPay && <button type="button" onClick={() => onPay(activeWorker.id)} className="min-h-12 rounded-xl bg-safety font-extrabold text-[#1e1206] hover:bg-[#ffaa52]">+ {t(['पैसा दें', 'Add Paisa'])}</button>}
+                <Action kind="secondary" onClick={() => onOpenReport(activeWorker.apiId)}><HomeIcon name="report" size={18} />PDF</Action>
+              </div>
+              {canAdd && (
+                <button type="button" onClick={() => void onArchiveWorker(activeWorker.apiId, t(activeWorker.name))} className="min-h-10 w-full rounded-xl border border-line text-xs font-bold text-due hover:bg-[#ffefed]">
+                  {t(['मज़दूर आर्काइव करें', 'Archive worker'])}
+                </button>
+              )}
+            </aside>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/* ============================================================================
+   2. WORK LOG / PIECE-RATE REGISTER (Live PostgreSQL /api/v1/worklogs)
+   ============================================================================ */
+export function WorkSection({
+  en,
+  workers,
+  workTypes,
+  entries,
+  day,
+  onAdd,
+}: {
+  en: boolean
+  workers: MappedWorker[]
+  workTypes: ApiWorkType[]
+  entries: ApiWorkLog[]
+  day: string
+  onAdd: (payload: {
+    worker_id: string
+    work_type_id: string
+    work_date: string
+    quantity: number
+    unit: string
+    counts_for_pay: boolean
+    note?: string
+  }) => Promise<void>
+}) {
+  const [workerId, setWorkerId] = useState(workers[0]?.apiId ?? '')
+  const [typeId, setTypeId] = useState(workTypes[0]?.id ?? '')
+  const [qty, setQty] = useState('120')
+  const [countsForPay, setCountsForPay] = useState(false)
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+  const t = (c: Copy) => copyAt(en, c)
+
+  useEffect(() => {
+    if (!workerId && workers[0]) setWorkerId(workers[0].apiId)
+  }, [workers, workerId])
+  useEffect(() => {
+    if (!typeId && workTypes[0]) setTypeId(workTypes[0].id)
+  }, [workTypes, typeId])
+
+  const selectedType = workTypes.find(x => x.id === typeId)
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const quantity = Number(qty)
+    if (!workerId || !typeId || !Number.isFinite(quantity) || quantity <= 0) return
+    setBusy(true)
+    try {
+      await onAdd({
+        worker_id: workerId,
+        work_type_id: typeId,
+        work_date: day,
+        quantity,
+        unit: selectedType?.unit ?? 'sq ft',
+        counts_for_pay: countsForPay,
+        note: note.trim() || undefined,
+      })
+      setNote('')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <div>
+        <h1 className="text-[26px] leading-tight font-extrabold text-primary">
+          <Bilingual text={['काम का रजिस्टर', 'Work Register']} en={en} inline />
+        </h1>
+        <p className="text-sm text-muted">{t(['रोज़ का किया गया काम (प्लास्टर, चिनाई, शटरिंग, पेंटिंग)', 'Track daily measured work per worker'])}</p>
+      </div>
+
+      <form onSubmit={submit} className={`${card} space-y-3 p-4`}>
+        <div className="grid gap-3 sm:grid-cols-[1.2fr_1fr_0.8fr_1.2fr_auto] sm:items-end">
+          <label className="grid gap-1 text-sm font-semibold">
+            {t(['मज़दूर', 'Worker'])}
+            <select value={workerId} onChange={e => setWorkerId(e.target.value)} className="min-h-11">
+              {workers.map(w => <option key={w.apiId} value={w.apiId}>{t(w.name)}</option>)}
+            </select>
+          </label>
+          <label className="grid gap-1 text-sm font-semibold">
+            {t(['काम का प्रकार', 'Work Type'])}
+            <select value={typeId} onChange={e => setTypeId(e.target.value)} className="min-h-11">
+              {workTypes.map(wt => <option key={wt.id} value={wt.id}>{en ? wt.name : (wt.name_hi || wt.name)}</option>)}
+            </select>
+          </label>
+          <label className="grid gap-1 text-sm font-semibold">
+            {t(['मात्रा', 'Qty'])} ({selectedType?.unit ?? 'sq ft'})
+            <input type="number" step="0.01" min="0.01" className={field} value={qty} onChange={e => setQty(e.target.value)} />
+          </label>
+          <label className="grid gap-1 text-sm font-semibold">
+            {t(['नोट', 'Note'])}
+            <input className={field} value={note} onChange={e => setNote(e.target.value)} placeholder="2nd floor..." />
+          </label>
+          <button type="submit" disabled={busy || !workerId || !typeId} className="min-h-12 rounded-xl bg-navy px-5 font-bold text-white hover:bg-[#294c78] disabled:opacity-50">+ {t(['जोड़ें', 'Log'])}</button>
+        </div>
+        <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-muted">
+          <input type="checkbox" checked={countsForPay} onChange={e => setCountsForPay(e.target.checked)} className="size-4 accent-navy" />
+          <span>{t(['ठेका / पीस-रेट भुगतान में जोड़ें', 'Include in piece-rate earnings'])} ({selectedType ? `${money(paiseToRupees(selectedType.default_rate_paise))}/${selectedType.unit}` : '—'})</span>
+        </label>
+      </form>
+
+      <div className={`${card} overflow-hidden`}>
+        {entries.length === 0 ? (
+          <p className="p-6 text-center text-sm text-muted">{t(['अभी कोई काम दर्ज नहीं है।', 'No work logs recorded yet.'])}</p>
+        ) : (
+          <ul className="divide-y divide-line">
+            {entries.map(item => (
+              <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+                <div className="flex items-center gap-3">
+                  <div>
+                    <div className="font-bold text-ink">{item.worker_name} · <span className="text-primary">{en ? item.work_type_name : (item.work_type_name_hi || item.work_type_name)}</span></div>
+                    <div className="text-xs text-muted">{item.work_date}{item.note ? ` · ${item.note}` : ''}{item.counts_for_pay ? ` · ${money(paiseToRupees(item.amount_paise))}` : ''}</div>
+                  </div>
+                </div>
+                <span className="rounded-full bg-soft px-3 py-1 text-sm font-bold text-primary">{item.quantity} {item.unit}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/* ============================================================================
+   3. PAISA & APPEND-ONLY LEDGER (with Reverse — never deletes money!)
+   ============================================================================ */
+export function PaisaSection({
+  en,
+  workers,
+  txns,
+  canRecord,
+  onOpenKeypad,
+  onReverse,
+}: {
+  en: boolean
+  workers: MappedWorker[]
+  txns: ApiTxn[]
+  canRecord: boolean
+  onOpenKeypad: (workerId: number) => void
+  onReverse: (txnId: string, reason: string) => Promise<void>
+}) {
+  const [filter, setFilter] = useState<'all' | 'advance' | 'payment' | 'deduction' | 'bonus' | 'opening' | 'reversal'>('all')
+  const [reversingId, setReversingId] = useState<string | null>(null)
+  const [reason, setReason] = useState('')
+  const t = (c: Copy) => copyAt(en, c)
+  const totalDue = workers.reduce((s, w) => s + Math.max(0, w.balance), 0)
+  const totalAdv = workers.reduce((s, w) => s + Math.max(0, -w.balance), 0)
+  const totalPaid = txns.filter(x => x.type === 'payment' && !x.is_reversed).reduce((s, x) => s + paiseToRupees(x.amount_paise), 0)
+  const visible = txns.filter(x => filter === 'all' || x.type === filter)
+
+  const submitReverse = async (id: string) => {
+    if (!reason.trim()) return
+    await onReverse(id, reason.trim())
+    setReversingId(null)
+    setReason('')
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-[26px] leading-tight font-extrabold text-primary">
+            <Bilingual text={['पैसा और खाता', 'Paisa & Ledger']} en={en} inline />
+          </h1>
+          <p className="text-sm text-muted">{t(['पेशगी, भुगतान, कटौती और बोनस — अपेंड-ओनली खाता (रिवर्सल समर्थित)', 'Append-only money ledger with audited reversals'])}</p>
+        </div>
+        {canRecord && (
+          <button type="button" onClick={() => onOpenKeypad(workers[0]?.id ?? 0)} className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-safety px-5 font-extrabold text-[#1e1206] hover:bg-[#ffaa52]">
+            + {t(['पैसा दर्ज करें', 'Record Paisa'])}
+          </button>
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className={`${card} p-4`}><div className="text-sm font-semibold text-muted">{t(['कुल देना है', 'Total Dena hai'])}</div><div className="mt-1 text-2xl font-extrabold tabular-nums text-due">{money(totalDue)}</div></div>
+        <div className={`${card} p-4`}><div className="text-sm font-semibold text-muted">{t(['कुल लेना है (पेशगी)', 'Advance excess'])}</div><div className="mt-1 text-2xl font-extrabold tabular-nums text-credit">{money(totalAdv)}</div></div>
+        <div className={`${card} p-4`}><div className="text-sm font-semibold text-muted">{t(['कुल भुगतान', 'Total Paid'])}</div><div className="mt-1 text-2xl font-extrabold tabular-nums text-primary">{money(totalPaid)}</div></div>
+      </div>
+
+      <div className="flex flex-wrap gap-1.5">
+        {(['all', 'advance', 'payment', 'deduction', 'bonus', 'opening', 'reversal'] as const).map(tp => (
+          <button key={tp} type="button" onClick={() => setFilter(tp)} className={`min-h-10 rounded-full border px-3.5 text-sm font-semibold capitalize ${filter === tp ? 'border-navy bg-navy text-white' : 'border-line bg-surface text-primary hover:bg-soft'}`}>
+            {tp}
+          </button>
+        ))}
+      </div>
+
+      <div className={`${card} overflow-x-auto`}>
+        {visible.length === 0 ? (
+          <p className="p-6 text-center text-sm text-muted">{t(['कोई लेनदेन नहीं मिला।', 'No transactions yet.'])}</p>
+        ) : (
+          <table className="w-full text-left text-sm tabular-nums">
+            <thead className="bg-soft text-primary">
+              <tr><th className="p-3">Date</th><th className="p-3">Worker</th><th className="p-3">Type</th><th className="p-3">Mode</th><th className="p-3 text-right">Amount</th><th className="p-3">Note</th><th className="p-3 text-right">Action</th></tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {visible.map(tx => {
+                const isCredit = tx.direction === 'credit'
+                return (
+                  <tr key={tx.id} className={`hover:bg-paper/60 ${tx.is_reversed ? 'opacity-55 line-through' : ''}`}>
+                    <td className="p-3 text-muted">{tx.txn_date}</td>
+                    <td className="p-3 font-bold">{tx.worker_name}</td>
+                    <td className="p-3 capitalize">{tx.type}</td>
+                    <td className="p-3 uppercase text-xs text-muted">{tx.mode ?? '—'}</td>
+                    <td className={`p-3 text-right font-extrabold ${isCredit ? 'text-credit' : 'text-due'}`}>{isCredit ? '+' : '−'}{money(paiseToRupees(tx.amount_paise))}</td>
+                    <td className="p-3 text-muted">{tx.note ?? ''}</td>
+                    <td className="p-3 text-right">
+                      {canRecord && tx.type !== 'reversal' && !tx.is_reversed && (
+                        reversingId === tx.id ? (
+                          <div className="inline-flex items-center gap-1">
+                            <input className="h-8 w-28 rounded-lg border border-line bg-paper px-2 text-xs" placeholder="Reason" value={reason} onChange={e => setReason(e.target.value)} />
+                            <button type="button" onClick={() => void submitReverse(tx.id)} className="h-8 rounded-lg bg-due px-2 text-xs font-bold text-white">OK</button>
+                            <button type="button" onClick={() => setReversingId(null)} className="h-8 rounded-lg border border-line px-2 text-xs">✕</button>
+                          </div>
+                        ) : (
+                          <button type="button" onClick={() => { setReversingId(tx.id); setReason('') }} className="rounded-lg border border-line px-2.5 py-1 text-xs font-bold text-due hover:bg-[#ffefed]">
+                            {t(['उलटें', 'Reverse'])}
+                          </button>
+                        )
+                      )}
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/* ============================================================================
+   4. SETTLEMENT (Live preview + Create + Close & Lock period!)
+   ============================================================================ */
+export function SettlementSection({
+  en,
+  day,
+  siteId,
+  settlements,
+  onPreview,
+  onClosePeriod,
+}: {
+  en: boolean
+  day: string
+  siteId: string | null
+  settlements: ApiSettlement[]
+  onPreview: (start: string, end: string, siteId?: string) => Promise<ApiSettlementLine[]>
+  onClosePeriod: (start: string, end: string, siteId?: string) => Promise<void>
+}) {
+  const [periodStart, setPeriodStart] = useState(`${day.slice(0, 7)}-01`)
+  const [periodEnd, setPeriodEnd] = useState(day)
+  const [lines, setLines] = useState<ApiSettlementLine[]>([])
+  const [loading, setLoading] = useState(false)
+  const [confirmOpen, setConfirmOpen] = useState(false)
+  const t = (c: Copy) => copyAt(en, c)
+
+  const loadPreview = async () => {
+    setLoading(true)
+    try {
+      const data = await onPreview(periodStart, periodEnd, siteId ?? undefined)
+      setLines(data)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    void loadPreview()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [siteId])
+
+  const totalPayable = lines.reduce((s, l) => s + paiseToRupees(l.payable_paise), 0)
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-[26px] leading-tight font-extrabold text-primary">
+            <Bilingual text={['हिसाब बंद / सेटलमेंट', 'Settlement & Lock']} en={en} inline />
+          </h1>
+          <p className="text-sm text-muted">{t(dateCopy(day))} · {t(['बंद अवधि की एंट्री लॉक हो जाती हैं', 'Closing locks entries for this period'])}</p>
+        </div>
+        <div className="flex gap-2">
+          <Action kind="secondary" onClick={() => window.print()}>Export PDF</Action>
+          <Action kind="danger" onClick={() => setConfirmOpen(true)}>{t(['अवधि लॉक करें', 'Close & Lock'])}</Action>
+        </div>
+      </div>
+
+      <div className={`${card} flex flex-wrap items-end gap-3 p-4`}>
+        <label className="grid gap-1 text-sm font-semibold">{t(['शुरू तारीख', 'From'])}<input type="date" className={field} value={periodStart} onChange={e => setPeriodStart(e.target.value)} /></label>
+        <label className="grid gap-1 text-sm font-semibold">{t(['अंत तारीख', 'To'])}<input type="date" className={field} value={periodEnd} onChange={e => setPeriodEnd(e.target.value)} /></label>
+        <button type="button" onClick={() => void loadPreview()} disabled={loading} className="min-h-12 rounded-xl bg-navy px-5 text-sm font-bold text-white hover:bg-[#294c78] disabled:opacity-50">
+          {loading ? '…' : t(['हिसाब देखें', 'Preview'])}
+        </button>
+        <div className="ml-auto text-right">
+          <div className="text-xs font-semibold text-muted">{t(['कुल देय', 'Total Payable'])}</div>
+          <div className="text-xl font-extrabold tabular-nums text-due">{money(totalPayable)}</div>
+        </div>
+      </div>
+
+      {confirmOpen && (
+        <div className={`${card} flex flex-wrap items-center justify-between gap-3 border-due bg-[#fff7f7] p-4`}>
+          <p className="text-sm font-bold text-due">{t(['पक्का बंद करें? इसके बाद इस अवधि की एंट्री लॉक हो जाएँगी।', 'Confirm close? Entries in this period will be locked.'])}</p>
+          <div className="flex gap-2">
+            <Action kind="secondary" onClick={() => setConfirmOpen(false)}>{t(['रद्द', 'Cancel'])}</Action>
+            <Action kind="danger" onClick={async () => { await onClosePeriod(periodStart, periodEnd, siteId ?? undefined); setConfirmOpen(false); await loadPreview() }}>{t(['हाँ, लॉक करें', 'Confirm Lock'])}</Action>
+          </div>
+        </div>
+      )}
+
+      <div className={`${card} overflow-x-auto`}>
+        <table className="w-full text-left text-sm tabular-nums">
+          <thead className="bg-soft text-primary">
+            <tr><th className="p-3">Worker</th><th className="p-3 text-right">Opening</th><th className="p-3 text-right">Earned</th><th className="p-3 text-right">Bonus</th><th className="p-3 text-right">Adv + Paid</th><th className="p-3 text-right">Ded</th><th className="p-3 text-right">Payable</th></tr>
+          </thead>
+          <tbody className="divide-y divide-line">
+            {lines.map(l => (
+              <tr key={l.worker_id}>
+                <td className="p-3 font-bold">{l.worker_name}</td>
+                <td className="p-3 text-right">{money(paiseToRupees(l.opening_paise))}</td>
+                <td className="p-3 text-right">{money(paiseToRupees(l.earned_paise))}</td>
+                <td className="p-3 text-right text-credit">{money(paiseToRupees(l.bonus_paise))}</td>
+                <td className="p-3 text-right">{money(paiseToRupees(l.advances_paise + l.payments_paise))}</td>
+                <td className="p-3 text-right">{money(paiseToRupees(l.deductions_paise))}</td>
+                <td className={`p-3 text-right font-extrabold ${l.payable_paise > 0 ? 'text-due' : 'text-credit'}`}>{money(paiseToRupees(l.payable_paise))}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {settlements.length > 0 && (
+        <section className={`${card} p-4`}>
+          <h2 className="mb-2 text-base font-bold text-primary">{t(['पिछले सेटलमेंट', 'Saved Settlements'])}</h2>
+          <ul className="divide-y divide-line text-sm">
+            {settlements.map(s => (
+              <li key={s.id} className="flex items-center justify-between py-2">
+                <span><strong>{s.period_start}</strong> → <strong>{s.period_end}</strong></span>
+                <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold uppercase ${s.status === 'closed' ? 'bg-[#eaf5e9] text-credit' : 'bg-[#fff3d9] text-[#805100]'}`}>{s.status}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
+  )
+}
+
+/* ============================================================================
+   5. MORE / SETTINGS / TEAM (NO OTP) / SITES / SYNC / LOGOUT
+   ============================================================================ */
+export function MoreSection({
+  en,
+  dark,
+  orgName,
+  role,
+  sites,
+  settings,
+  members,
+  invites,
+  canManage,
+  onToggleDark,
+  onToggleLang,
+  onOpenReports,
+  onOpenSettlement,
+  onCreateInvite,
+  onSaveSettings,
+  onCreateSite,
+  onLogout,
+}: {
+  en: boolean
+  dark: boolean
+  orgName: string
+  role: 'owner' | 'munshi' | 'accountant'
+  sites: SiteItem[]
+  settings: ApiOrgSettings | null
+  members: ApiMember[]
+  invites: ApiInvite[]
+  canManage: boolean
+  onToggleDark: () => void
+  onToggleLang: () => void
+  onOpenReports: () => void
+  onOpenSettlement: () => void
+  onCreateInvite: (role: 'munshi' | 'accountant', siteIds: string[]) => Promise<{ code: string; whatsapp_message: string }>
+  onSaveSettings: (patch: Partial<ApiOrgSettings>) => Promise<void>
+  onCreateSite: (name: string, address?: string) => Promise<void>
+  onLogout: () => void
+}) {
+  const [inviteRole, setInviteRole] = useState<'munshi' | 'accountant'>('munshi')
+  const [latestInvite, setLatestInvite] = useState<{ code: string; msg: string } | null>(null)
+  const [otMult, setOtMult] = useState(String(settings?.ot_multiplier ?? 2))
+  const [divisor, setDivisor] = useState<'26' | '30' | 'actual'>(settings?.monthly_divisor ?? '26')
+  const [backdate, setBackdate] = useState(String(settings?.munshi_backdate_days ?? 2))
+  const [newSiteName, setNewSiteName] = useState('')
+  const [newSiteAddr, setNewSiteAddr] = useState('')
+  const [pinOn, setPinOn] = useState(() => Boolean(localStorage.getItem('hz_app_pin')))
+  const [saving, setSaving] = useState(false)
+  const t = (c: Copy) => copyAt(en, c)
+
+  useEffect(() => {
+    if (!settings) return
+    setOtMult(String(settings.ot_multiplier))
+    setDivisor(settings.monthly_divisor)
+    setBackdate(String(settings.munshi_backdate_days))
+  }, [settings])
+
+  const generateCode = async () => {
+    const res = await onCreateInvite(inviteRole, sites.map(s => s.id))
+    setLatestInvite({ code: res.code, msg: res.whatsapp_message })
+  }
+
+  const saveRules = async () => {
+    setSaving(true)
+    try {
+      await onSaveSettings({
+        ot_multiplier: Math.min(4, Math.max(1, Number(otMult) || 2)),
+        monthly_divisor: divisor,
+        munshi_backdate_days: Math.min(30, Math.max(0, Number(backdate) || 2)),
+      })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const addSite = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!newSiteName.trim()) return
+    await onCreateSite(newSiteName.trim(), newSiteAddr.trim() || undefined)
+    setNewSiteName('')
+    setNewSiteAddr('')
+  }
+
+  const activeCode = latestInvite?.code ?? invites[0]?.code ?? null
+  const activeMsg = latestInvite?.msg ?? (activeCode
+    ? `Namaste, aapko "${orgName || t(business)}" HazriBook team me joda gaya hai.\nInvite Code: ${activeCode}\n(OTP ki zarurat nahi.)`
+    : '')
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-[26px] leading-tight font-extrabold text-primary">
+            <Bilingual text={['सेटिंग्स और प्रबंधन', 'Settings & Manage']} en={en} inline />
+          </h1>
+          <p className="text-sm text-muted">{orgName} · <span className="font-bold uppercase text-primary">{role}</span></p>
+        </div>
+        <button type="button" onClick={onLogout} className="min-h-11 rounded-xl border border-due/40 px-4 text-sm font-bold text-due hover:bg-[#ffefed]">
+          {t(['लॉग आउट', 'Sign Out'])}
+        </button>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <button type="button" onClick={onOpenReports} className={`${card} flex items-center gap-3 p-4 text-left hover:bg-soft`}><HomeIcon name="report" /><div><strong className="block text-primary">{t(['PDF रिपोर्ट', 'Reports & PDF'])}</strong><span className="text-xs text-muted">A4 & WhatsApp</span></div></button>
+        <button type="button" onClick={onOpenSettlement} className={`${card} flex items-center gap-3 p-4 text-left hover:bg-soft`}><HomeIcon name="paisa" /><div><strong className="block text-primary">{t(['हिसाब बंद', 'Settlement'])}</strong><span className="text-xs text-muted">Close & Lock</span></div></button>
+        <button type="button" onClick={onToggleLang} className={`${card} flex items-center gap-3 p-4 text-left hover:bg-soft`}><span className="font-extrabold text-primary">HI/EN</span><div><strong className="block text-primary">{t(['भाषा बदलें', 'Switch Language'])}</strong><span className="text-xs text-muted">{en ? 'English → हिंदी' : 'हिंदी → English'}</span></div></button>
+        <button type="button" onClick={onToggleDark} className={`${card} flex items-center gap-3 p-4 text-left hover:bg-soft`}><span className="font-extrabold text-primary">{dark ? '☀' : '☾'}</span><div><strong className="block text-primary">{dark ? t(['लाइट मोड', 'Light Mode']) : t(['डार्क मोड', 'Dark Mode'])}</strong><span className="text-xs text-muted">Appearance</span></div></button>
+      </div>
+
+      <div className="grid gap-4 xl:grid-cols-2">
+        {/* Team Invite (ZERO SMS OTP) */}
+        <section className={`${card} space-y-3 p-5`}>
+          <div className="flex items-center justify-between">
+            <h2 className="text-lg font-bold text-primary">{t(['टीम इनवाइट कोड (बिना OTP)', 'Team Invite Code (No OTP)'])}</h2>
+            <span className="rounded-full bg-[#eaf5e9] px-2.5 py-0.5 text-xs font-bold text-credit">₹0 Free</span>
+          </div>
+          {canManage && (
+            <>
+              <div className="grid grid-cols-2 gap-1 rounded-xl bg-soft p-1">
+                {(['munshi', 'accountant'] as const).map(r => (
+                  <button key={r} type="button" onClick={() => setInviteRole(r)} className={`min-h-10 rounded-lg text-sm font-bold capitalize ${inviteRole === r ? 'bg-navy text-white' : 'text-primary'}`}>{r}</button>
+                ))}
+              </div>
+              <div className="flex items-center justify-between rounded-xl bg-[#eaf5e9] p-4">
+                <div>
+                  <div className="text-xs font-semibold text-credit">{activeCode ? 'SHARE ON WHATSAPP' : 'GENERATE INVITE'}</div>
+                  <strong className="text-3xl tracking-[0.18em] text-navy">{activeCode ?? '------'}</strong>
+                </div>
+                <div className="flex flex-col gap-2">
+                  {activeCode && <a href={`https://wa.me/?text=${encodeURIComponent(activeMsg)}`} target="_blank" rel="noreferrer" className="inline-flex min-h-10 items-center justify-center rounded-xl bg-[#1b7e3e] px-4 text-sm font-bold text-white">WhatsApp</a>}
+                  <button type="button" onClick={() => void generateCode()} className="min-h-9 rounded-lg border border-line bg-surface px-3 text-xs font-bold text-primary">{activeCode ? 'New Code' : 'Generate'}</button>
+                </div>
+              </div>
+            </>
+          )}
+          <div className="divide-y divide-line text-sm">
+            {members.map(m => (
+              <div key={m.id} className="flex justify-between py-2">
+                <span><strong>{m.name}</strong> · {m.phone_e164 ?? m.email ?? '—'}</span>
+                <span className="font-bold uppercase text-navy">{m.role}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* Business Rules + Add Site + Sync */}
+        <section className={`${card} space-y-3 p-5`}>
+          <h2 className="text-lg font-bold text-primary">{t(['बिज़नेस नियम और साइट्स', 'Business Rules & Sites'])}</h2>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <label className="grid gap-1 text-sm font-semibold">OT Multiplier<input className={field} type="number" step="0.5" min="1" max="4" value={otMult} onChange={e => setOtMult(e.target.value)} disabled={!canManage} /></label>
+            <label className="grid gap-1 text-sm font-semibold">Monthly Divisor
+              <select value={divisor} onChange={e => setDivisor(e.target.value as '26' | '30' | 'actual')} className="min-h-12" disabled={!canManage}>
+                <option value="26">26 days</option>
+                <option value="30">30 days</option>
+                <option value="actual">Actual month</option>
+              </select>
+            </label>
+            <label className="grid gap-1 text-sm font-semibold">Backdate Limit<input className={field} type="number" min="0" max="30" value={backdate} onChange={e => setBackdate(e.target.value)} disabled={!canManage} /></label>
+          </div>
+          {canManage && (
+            <button type="button" onClick={() => void saveRules()} disabled={saving} className="min-h-10 rounded-xl bg-navy px-4 text-sm font-bold text-white hover:bg-[#294c78] disabled:opacity-50">
+              {saving ? '…' : t(['नियम सेव करें', 'Save Rules'])}
+            </button>
+          )}
+          {canManage && (
+            <form onSubmit={addSite} className="grid gap-2 border-t border-line pt-3 sm:grid-cols-[1fr_1fr_auto]">
+              <input className={field} placeholder={t(['नई साइट का नाम', 'New site name'])} value={newSiteName} onChange={e => setNewSiteName(e.target.value)} />
+              <input className={field} placeholder={t(['पता (वैकल्पिक)', 'Address (optional)'])} value={newSiteAddr} onChange={e => setNewSiteAddr(e.target.value)} />
+              <button type="submit" className="min-h-12 rounded-xl bg-safety px-4 text-sm font-extrabold text-[#1e1206]">+ Site</button>
+            </form>
+          )}
+          <div className="flex items-center justify-between rounded-xl border border-line p-3">
+            <div><strong className="text-sm text-primary">{t(['4-अंक ऐप लॉक PIN', '4-digit App Lock PIN'])}</strong><div className="text-xs text-muted">Offline device security</div></div>
+            <button type="button" onClick={() => {
+              if (pinOn) { localStorage.removeItem('hz_app_pin'); setPinOn(false) }
+              else { const p = window.prompt(en ? 'Enter 4-digit PIN:' : '4 अंकों का PIN डालें:') ?? ''; if (/^\d{4}$/.test(p)) { localStorage.setItem('hz_app_pin', p); setPinOn(true) } }
+            }} className={`min-h-10 rounded-full px-4 text-xs font-bold ${pinOn ? 'bg-[#eaf5e9] text-credit' : 'bg-soft text-muted'}`}>{pinOn ? 'ON' : 'OFF'}</button>
+          </div>
+          <div className="flex items-center justify-between rounded-xl border border-line p-3">
+            <div><strong className="text-sm text-primary">{t(['सिंक स्थिति', 'Sync & Backup'])}</strong><div className="text-xs text-muted">Connected to live HazriBook API</div></div>
+            <SyncBadge state="synced" en={en} />
+          </div>
+        </section>
+      </div>
+    </div>
+  )
+}

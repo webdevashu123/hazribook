@@ -1,0 +1,216 @@
+{
+  "description": "Shared HazriBook calculation engine test cases (PRD Section 5). Run by both TypeScript backend and future Dart/Flutter app.",
+  "dailyEarnings": [
+    {
+      "name": "Full day ₹600",
+      "units": 1,
+      "dayRatePaise": 60000,
+      "otHours": 0,
+      "otMultiplier": 2,
+      "expectedPaise": 60000,
+      "expectWarning": false
+    },
+    {
+      "name": "Half day ₹600",
+      "units": 0.5,
+      "dayRatePaise": 60000,
+      "otHours": 0,
+      "otMultiplier": 2,
+      "expectedPaise": 30000,
+      "expectWarning": false
+    },
+    {
+      "name": "1.5 hazri ₹600",
+      "units": 1.5,
+      "dayRatePaise": 60000,
+      "otHours": 0,
+      "otMultiplier": 2,
+      "expectedPaise": 90000,
+      "expectWarning": false
+    },
+    {
+      "name": "Double shift (2) ₹600",
+      "units": 2,
+      "dayRatePaise": 60000,
+      "otHours": 0,
+      "otMultiplier": 2,
+      "expectedPaise": 120000,
+      "expectWarning": false
+    },
+    {
+      "name": "Absent (0)",
+      "units": 0,
+      "dayRatePaise": 60000,
+      "otHours": 0,
+      "otMultiplier": 2,
+      "expectedPaise": 0,
+      "expectWarning": false
+    },
+    {
+      "name": "Custom 0.75 hazri ₹500",
+      "units": 0.75,
+      "dayRatePaise": 50000,
+      "otHours": 0,
+      "otMultiplier": 2,
+      "expectedPaise": 37500,
+      "expectWarning": false
+    },
+    {
+      "name": "Full day + 2 OT hours at 2x (₹600/day => ₹75/hr => ₹150/hr OT)",
+      "units": 1,
+      "dayRatePaise": 60000,
+      "otHours": 2,
+      "otMultiplier": 2,
+      "expectedPaise": 90000,
+      "expectWarning": false
+    },
+    {
+      "name": "Full day + 2 OT hours at 1.5x (₹500/day)",
+      "units": 1,
+      "dayRatePaise": 50000,
+      "otHours": 2,
+      "otMultiplier": 1.5,
+      "expectedPaise": 68750,
+      "expectWarning": false
+    },
+    {
+      "name": "1.5 hazri + OT hours triggers double-pay warning",
+      "units": 1.5,
+      "dayRatePaise": 60000,
+      "otHours": 2,
+      "otMultiplier": 2,
+      "expectedPaise": 120000,
+      "expectWarning": true
+    },
+    {
+      "name": "Half-up rounding odd rate (₹333.33 => 33333 paise, 1.5 units => 49999.5 => 50000)",
+      "units": 1.5,
+      "dayRatePaise": 33333,
+      "otHours": 0,
+      "otMultiplier": 2,
+      "expectedPaise": 50000,
+      "expectWarning": false
+    },
+    {
+      "name": "Max allowed 3 units",
+      "units": 3,
+      "dayRatePaise": 55000,
+      "otHours": 0,
+      "otMultiplier": 2,
+      "expectedPaise": 165000,
+      "expectWarning": false
+    }
+  ],
+  "monthlyStaff": [
+    {
+      "name": "Anil Verma ₹18,000 divisor 26, 26 payable days",
+      "monthlySalaryPaise": 1800000,
+      "divisor": 26,
+      "payableDays": 26,
+      "expectedDailyRatePaise": 69231,
+      "expectedEarnedPaise": 1800000
+    },
+    {
+      "name": "Monthly ₹18,000 divisor 30, 25 payable days",
+      "monthlySalaryPaise": 1800000,
+      "divisor": 30,
+      "payableDays": 25,
+      "expectedDailyRatePaise": 60000,
+      "expectedEarnedPaise": 1500000
+    },
+    {
+      "name": "Monthly ₹18,000 divisor 31 (Dec), 28 payable days",
+      "monthlySalaryPaise": 1800000,
+      "divisor": 31,
+      "payableDays": 28,
+      "expectedDailyRatePaise": 58065,
+      "expectedEarnedPaise": 1625806
+    }
+  ],
+  "pieceWork": [
+    {
+      "name": "Plaster 125.5 sq ft @ ₹22.50/sq ft",
+      "quantity": 125.5,
+      "ratePerUnitPaise": 2250,
+      "expectedPaise": 282375
+    },
+    {
+      "name": "Zero quantity",
+      "quantity": 0,
+      "ratePerUnitPaise": 5000,
+      "expectedPaise": 0
+    }
+  ],
+  "ledgerBalances": [
+    {
+      "name": "PRD Worked Example: Ramesh Kumar Dec 2026",
+      "openingPaise": 0,
+      "attendanceEarningsPaise": [
+        1080000,
+        270000,
+        120000,
+        60000,
+        0
+      ],
+      "pieceEarningsPaise": [],
+      "transactions": [
+        { "type": "bonus", "direction": "credit", "amountPaise": 50000 },
+        { "type": "advance", "direction": "debit", "amountPaise": 300000 },
+        { "type": "advance", "direction": "debit", "amountPaise": 200000 },
+        { "type": "payment", "direction": "debit", "amountPaise": 500000 },
+        { "type": "deduction", "direction": "debit", "amountPaise": 20000 }
+      ],
+      "expected": {
+        "earnedPaise": 1530000,
+        "bonusPaise": 50000,
+        "advancesPaise": 500000,
+        "paymentsPaise": 500000,
+        "deductionsPaise": 20000,
+        "balancePaise": 560000
+      }
+    },
+    {
+      "name": "Advance exceeds earnings (negative balance: worker owes contractor)",
+      "openingPaise": 0,
+      "attendanceEarningsPaise": [140000],
+      "pieceEarningsPaise": [],
+      "transactions": [
+        { "type": "advance", "direction": "debit", "amountPaise": 260000 }
+      ],
+      "expected": {
+        "earnedPaise": 140000,
+        "bonusPaise": 0,
+        "advancesPaise": 260000,
+        "paymentsPaise": 0,
+        "deductionsPaise": 0,
+        "balancePaise": -120000
+      }
+    },
+    {
+      "name": "With opening balance owed to worker + reversed advance",
+      "openingPaise": 100000,
+      "attendanceEarningsPaise": [60000],
+      "pieceEarningsPaise": [40000],
+      "transactions": [
+        { "type": "advance", "direction": "debit", "amountPaise": 50000 },
+        { "type": "reversal", "direction": "credit", "amountPaise": 50000 }
+      ],
+      "expected": {
+        "earnedPaise": 100000,
+        "bonusPaise": 0,
+        "advancesPaise": 50000,
+        "paymentsPaise": 0,
+        "deductionsPaise": 0,
+        "balancePaise": 200000
+      }
+    }
+  ],
+  "indianFormatting": [
+    { "paise": 0, "expected": "₹0" },
+    { "paise": 560000, "expected": "₹5,600" },
+    { "paise": 12500000, "expected": "₹1,25,000" },
+    { "paise": 12345678900, "expected": "₹12,34,56,789" },
+    { "paise": -120000, "expected": "-₹1,200" },
+    { "paise": 68750, "expected": "₹687.50" }
+  ]
+}

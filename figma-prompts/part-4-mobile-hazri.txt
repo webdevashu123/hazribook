@@ -1,0 +1,23 @@
+HazriBook Figma Prompt - Part 4 of 8 (Mobile Hazri Screens)
+
+Frames: Android 360x800, same HazriBook design system and sample data.
+
+03 CORE (part B - HAZRI)
+6. HAZRI SHEET (most important screen, design with great care):
+- Top controls: date strip (prev, date, next, calendar), site switcher chip, search bar.
+- Two shortcut buttons: "Sab present (1)" and "Kal jaisa" (copy yesterday).
+- Scrollable worker list, each row 72 pt high: initials/photo avatar, name, small category label, and right-side hazri chip group (0, 0.5, 1, 1.5, 2).
+- Selected chip is clearly filled with white text and check mark.
+- Long-press or tap "..." on a row to open bottom sheet: OT hours, in/out time, work done (type, quantity), photo, note.
+- Sticky bottom bar: live summary "Present 38 | Units 41.5 | Cost ₹24,600" and primary Save button.
+- Show variants: all present, some absent, search active, 200 workers (virtualized scroll), offline banner.
+
+7. HAZRI SAVED confirmation:
+- Large green check icon and summary (present, absent, units, total cost).
+- Two buttons: "Share summary on WhatsApp" and "Done".
+
+8. MONTHLY GRID:
+- Horizontal scrolling calendar grid: rows = workers, columns = dates (1 to 31).
+- Cells show hazri mark with same color coding as chips.
+- Sticky left name column and sticky right totals column.
+- Tap any cell to edit in a bottom sheet.

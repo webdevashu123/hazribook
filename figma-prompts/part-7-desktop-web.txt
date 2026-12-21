@@ -1,0 +1,17 @@
+HazriBook Figma Prompt - Part 7 of 8 (Desktop Web 1440x900)
+
+Same HazriBook design system, bilingual Hindi + English, light theme first.
+
+07 DESKTOP WEB (1440x900)
+Left sidebar: Dashboard, Hazri, Workers, Paisa, Settlement, Reports, Sites, Team, Settings.
+Top bar: "Sharma Construction", site dropdown, date/month picker, sync badge, HI/EN toggle, user menu.
+
+Screens:
+24. LOGIN: split card with branding + login panel. Continue with Google button, Email/Mobile + Password inputs, Forgot password, Create account, Join with invite code.
+25. DASHBOARD: 4 stat cards (Present today, Today's cost, Total baaki, Advances this month), 30-day hazri-units bar chart, labour cost by site chart, top baaki table with Call/WhatsApp/View actions.
+26. BULK HAZRI GRID: spreadsheet table (workers down, dates across), keyboard friendly (arrows + 0, 0.5, 1, 1.5, 2), mobile color coding, sticky name + totals cols, sticky header, month switcher, "Fill row" and "Fill column" helpers, Save bar with live totals.
+27. WORKERS TABLE: search, filters (Site, Category, Status, Baaki), sortable columns, bulk actions bar, right-side detail drawer on row click.
+28. WORKER DETAIL: header with balance box, tabs (Hazri, Work done, Ledger, Documents), inline PDF preview + Download/Share buttons.
+29. SETTLEMENT TABLE: period picker, columns (Worker, Earned, Bonus, Advance, Deduction, Paid, Payable, Status), Mark paid, Close & Lock period dialog, export PDF/CSV.
+30. REPORTS PAGE: report tabs (Statement, Site summary, Muster roll, Outstanding, Receipt), filters, print preview, PDF/CSV export.
+31. SETTINGS & TEAM: business rules (OT multiplier, divisor, backdate days), sites manager, team list with role chips and WhatsApp Invite Code generator.

@@ -1,0 +1,827 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
+import { Action, Bilingual, card, field, HazriChips, iconButton, Keypad, Offline } from './HazriControls'
+import { dateCopy, money, moveDay } from './hazri-data'
+import type { Copy, Hazri } from './hazri-data'
+import AuthGate from './AuthGate'
+import type { SessionInfo } from './AuthGate'
+import HomeDashboard from './HomeDashboard'
+import InlineHazriSheet from './InlineHazriSheet'
+import { MoreSection, PaisaSection, SettlementSection, WorkersSection, WorkSection } from './AppSections'
+import PdfTemplates from './PdfTemplates'
+import { WorkerForm } from './MobileOnboarding'
+import type { NewWorker } from './MobileOnboarding'
+import { apiFetch, clearTokens, flushOutbox, getAccessToken, todayIST } from './lib/api'
+import { mapApiWorker, monthBoundsOf, rupeesToPaise } from './lib/types'
+import type {
+  ApiInvite,
+  ApiMember,
+  ApiOrgSettings,
+  ApiSettlement,
+  ApiTxn,
+  ApiWorker,
+  ApiWorkLog,
+  ApiWorkType,
+  SiteItem,
+} from './lib/types'
+
+type View = 'overview' | 'attendance' | 'workers' | 'work' | 'payments' | 'settlement' | 'reports' | 'more'
+type IconName = 'book' | 'grid' | 'calendar' | 'work' | 'wallet' | 'pin' | 'down' | 'next' | 'users' | 'check' | 'clock' | 'rupee' | 'search' | 'edit' | 'sun' | 'moon' | 'x' | 'plus' | 'more'
+
+const paths: Record<IconName, ReactNode> = {
+  book: <><path d="M5 3h13a2 2 0 0 1 2 2v16H6a3 3 0 0 1-3-3V5a2 2 0 0 1 2-2Z" /><path d="M3 17a2 2 0 0 1 2-2h15M8 7h7m-7 4h5" /></>,
+  grid: <><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></>,
+  calendar: <><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M16 3v4M8 3v4M3 10h18m-12 5 2 2 4-4" /></>,
+  work: <><rect x="3" y="7" width="18" height="14" rx="2" /><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 13h18m-11 0v2h4v-2" /></>,
+  wallet: <><path d="M20 8V6a2 2 0 0 0-2-2H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a2 2 0 0 1-2-2V6" /><path d="M21 12h-5a2 2 0 0 0 0 4h5" /></>,
+  pin: <><path d="M20 10c0 5-8 11-8 11s-8-6-8-11a8 8 0 1 1 16 0Z" /><circle cx="12" cy="10" r="2.5" /></>,
+  down: <path d="m6 9 6 6 6-6" />,
+  next: <path d="m9 6 6 6-6 6" />,
+  users: <><circle cx="9" cy="8" r="3" /><path d="M3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2m1-15a3 3 0 0 1 0 6m5 9v-2a4 4 0 0 0-3-4" /></>,
+  check: <path d="m5 12 4 4L19 6" />,
+  clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
+  rupee: <path d="M6 5h12M6 9h12M6 5h4a4 4 0 1 1 0 8H6l9 7" />,
+  search: <><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4 4" /></>,
+  edit: <><path d="m14 6 4 4M4 20l4-.8L20 7a2.8 2.8 0 0 0-4-4L4.8 15Z" /></>,
+  sun: <><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" /></>,
+  moon: <path d="M20 15A8.5 8.5 0 0 1 9 4a8.5 8.5 0 1 0 11 11Z" />,
+  x: <path d="m6 6 12 12M18 6 6 18" />,
+  plus: <path d="M12 5v14M5 12h14" />,
+  more: <><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></>,
+}
+
+function Icon({ name, size = 24 }: { name: IconName; size?: number }) {
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
+      {paths[name]}
+    </svg>
+  )
+}
+
+const nav: { id: View; text: Copy; icon: IconName }[] = [
+  { id: 'overview', text: ['होम', 'Home'], icon: 'grid' },
+  { id: 'attendance', text: ['हाज़री', 'Hazri'], icon: 'calendar' },
+  { id: 'workers', text: ['मज़दूर', 'Workers'], icon: 'users' },
+  { id: 'work', text: ['काम', 'Work'], icon: 'work' },
+  { id: 'payments', text: ['पैसा', 'Paisa'], icon: 'wallet' },
+  { id: 'settlement', text: ['हिसाब बंद', 'Settlement'], icon: 'check' },
+  { id: 'reports', text: ['रिपोर्ट', 'Reports'], icon: 'book' },
+  { id: 'more', text: ['और', 'More'], icon: 'more' },
+]
+
+export default function App() {
+  const [en, setEn] = useState(() => localStorage.getItem('hz_lang') === 'en')
+  const [dark, setDark] = useState(() => localStorage.getItem('hz_theme') === 'dark')
+  const [session, setSession] = useState<SessionInfo | null>(null)
+  const [authLoading, setAuthLoading] = useState(true)
+  const [pinLocked, setPinLocked] = useState(() => Boolean(localStorage.getItem('hz_app_pin')))
+  const [pinInput, setPinInput] = useState('')
+  const [pinError, setPinError] = useState(false)
+
+  const [view, setView] = useState<View>('overview')
+  const [day, setDay] = useState(() => todayIST())
+  const [online, setOnline] = useState(navigator.onLine)
+  const [syncState, setSyncState] = useState<'synced' | 'waiting' | 'problem'>('synced')
+  const [toast, setToast] = useState<{ text: string; tone?: 'ok' | 'err' } | null>(null)
+
+  // Live PostgreSQL state
+  const [sites, setSites] = useState<SiteItem[]>([])
+  const [activeSiteId, setActiveSiteId] = useState<string | null>(null)
+  const [apiWorkers, setApiWorkers] = useState<ApiWorker[]>([])
+  const [marksByDate, setMarksByDate] = useState<Record<string, Record<string, number | null>>>({})
+  const [dayLocked, setDayLocked] = useState(false)
+  const [weekTrend, setWeekTrend] = useState<{ label: string; units: number }[]>([])
+  const [workTypes, setWorkTypes] = useState<ApiWorkType[]>([])
+  const [workLogs, setWorkLogs] = useState<ApiWorkLog[]>([])
+  const [txns, setTxns] = useState<ApiTxn[]>([])
+  const [settlements, setSettlements] = useState<ApiSettlement[]>([])
+  const [orgSettings, setOrgSettings] = useState<ApiOrgSettings | null>(null)
+  const [members, setMembers] = useState<ApiMember[]>([])
+  const [invites, setInvites] = useState<ApiInvite[]>([])
+  const [reportWorkerApiId, setReportWorkerApiId] = useState<string | null>(null)
+  const [savingHazri, setSavingHazri] = useState(false)
+  const [dataLoading, setDataLoading] = useState(false)
+
+  // Dialog states
+  const [editingIdx, setEditingIdx] = useState<number | null>(null)
+  const [draftMark, setDraftMark] = useState<Hazri | null>(null)
+  const [payWorkerIdx, setPayWorkerIdx] = useState(0)
+  const [amount, setAmount] = useState('')
+  const [transaction, setTransaction] = useState<'payment' | 'advance' | 'deduction' | 'bonus'>('payment')
+  const [payMode, setPayMode] = useState<'cash' | 'upi' | 'bank'>('cash')
+  const [payNote, setPayNote] = useState('')
+  const [workerFormKey, setWorkerFormKey] = useState(0)
+  const [workerCategory, setWorkerCategory] = useState<'labour' | 'skilled' | 'staff'>('labour')
+  const [openingBaaki, setOpeningBaaki] = useState('')
+
+  const hazriDialog = useRef<HTMLDialogElement>(null)
+  const cashDialog = useRef<HTMLDialogElement>(null)
+  const workerDialog = useRef<HTMLDialogElement>(null)
+
+  const t = (copy: Copy) => copy[en ? 1 : 0]
+  const showToast = (text: string, tone: 'ok' | 'err' = 'ok') => setToast({ text, tone })
+
+  useEffect(() => {
+    document.documentElement.lang = en ? 'en' : 'hi'
+    localStorage.setItem('hz_lang', en ? 'en' : 'hi')
+  }, [en])
+
+  useEffect(() => {
+    localStorage.setItem('hz_theme', dark ? 'dark' : 'light')
+  }, [dark])
+
+  useEffect(() => {
+    if (!toast) return
+    const timer = window.setTimeout(() => setToast(null), 4000)
+    return () => window.clearTimeout(timer)
+  }, [toast])
+
+  useEffect(() => {
+    const refresh = () => {
+      setOnline(navigator.onLine)
+      if (navigator.onLine && session) {
+        void flushOutbox().then(r => {
+          if (r.synced > 0) showToast(en ? `Synced ${r.synced} offline changes` : `${r.synced} बदलाव सिंक हुए`)
+        }).catch(() => {})
+      }
+    }
+    window.addEventListener('online', refresh)
+    window.addEventListener('offline', refresh)
+    return () => { window.removeEventListener('online', refresh); window.removeEventListener('offline', refresh) }
+  }, [session, en])
+
+  // Check existing session on load
+  useEffect(() => {
+    const boot = async () => {
+      if (!getAccessToken()) {
+        setAuthLoading(false)
+        return
+      }
+      try {
+        const me = await apiFetch<any>('/me')
+        const currentOrg = me.organizations?.find((o: any) => o.id === me.current_org_id)
+        setSession({
+          user: me.user,
+          orgId: me.current_org_id,
+          orgName: currentOrg?.name ?? 'HazriBook',
+          role: me.role,
+          permissions: me.permissions,
+        })
+      } catch {
+        clearTokens()
+        setSession(null)
+      } finally {
+        setAuthLoading(false)
+      }
+    }
+    void boot()
+  }, [])
+
+  // Load workspace bootstrap data after login
+  const loadWorkspace = useCallback(async (preferredSiteId?: string | null) => {
+    if (!session) return
+    try {
+      const [sitesRes, wtRes, settingsRes, membersRes] = await Promise.all([
+        apiFetch<{ sites: SiteItem[] }>('/sites'),
+        apiFetch<{ work_types: ApiWorkType[] }>('/work-types'),
+        apiFetch<{ settings: ApiOrgSettings }>('/org/settings'),
+        apiFetch<{ members: ApiMember[]; pending_invites: ApiInvite[] }>('/org/members'),
+      ])
+      setSites(sitesRes.sites)
+      setWorkTypes(wtRes.work_types)
+      setOrgSettings(settingsRes.settings)
+      setMembers(membersRes.members)
+      setInvites(membersRes.pending_invites)
+      const nextSite = preferredSiteId && sitesRes.sites.some(s => s.id === preferredSiteId)
+        ? preferredSiteId
+        : sitesRes.sites[0]?.id ?? null
+      setActiveSiteId(nextSite)
+      setSyncState('synced')
+    } catch (err: any) {
+      setSyncState('problem')
+      showToast(err?.message ?? 'Failed to load workspace', 'err')
+    }
+  }, [session])
+
+  // Load site-scoped live workers, attendance, trend, work logs, txns, settlements
+  const loadSiteData = useCallback(async (siteId: string, targetDay: string) => {
+    if (!session) return
+    setDataLoading(true)
+    try {
+      const bounds = monthBoundsOf(targetDay)
+      const promises: Promise<any>[] = [
+        apiFetch<{ workers: ApiWorker[] }>(`/workers?site=${encodeURIComponent(siteId)}`),
+        apiFetch<{ entries: Array<{ worker_id: string; units: number }>; is_locked: boolean }>(`/attendance?site=${encodeURIComponent(siteId)}&date=${targetDay}`),
+        apiFetch<{ work_logs: ApiWorkLog[] }>(`/worklogs?site=${encodeURIComponent(siteId)}`),
+        apiFetch<{ muster_roll?: { rows: any[] }; rows?: any[] }>('/reports/muster-roll', {
+          method: 'POST',
+          body: { site_id: siteId, period_start: bounds.start, period_end: bounds.end },
+        }).catch(() => ({ rows: [] })),
+      ]
+      if (session.permissions.canViewRatesAndBalances) {
+        promises.push(apiFetch<{ transactions: ApiTxn[] }>('/transactions'))
+      }
+      if (session.permissions.canManageSettlements) {
+        promises.push(apiFetch<{ settlements: ApiSettlement[] }>('/settlements'))
+      }
+
+      const [wRes, aRes, wlRes, mRes, txRes, stRes] = await Promise.all(promises)
+      setApiWorkers(wRes.workers ?? [])
+      setDayLocked(Boolean(aRes.is_locked))
+
+      // Populate monthly grid marks + today's exact marks
+      const nextMap: Record<string, Record<string, number | null>> = {}
+      const musterRows = mRes?.rows ?? mRes?.muster_roll?.rows ?? []
+      for (const row of musterRows) {
+        for (const [dKey, units] of Object.entries(row.days ?? {})) {
+          if (!nextMap[dKey]) nextMap[dKey] = {}
+          nextMap[dKey][row.worker_id] = Number(units)
+        }
+      }
+      nextMap[targetDay] = {}
+      for (const e of aRes.entries ?? []) {
+        nextMap[targetDay][e.worker_id] = Number(e.units)
+      }
+      setMarksByDate(nextMap)
+
+      // Build 7-day trend bar chart from real attendance data
+      const trend: { label: string; units: number }[] = []
+      for (let i = 6; i >= 0; i--) {
+        const dKey = moveDay(targetDay, -i)
+        const total = Object.values(nextMap[dKey] ?? {}).reduce<number>((sum, v) => sum + (v ?? 0), 0)
+        const label = new Intl.DateTimeFormat('en-IN', { weekday: 'short', timeZone: 'UTC' }).format(new Date(`${dKey}T12:00:00Z`))
+        trend.push({ label, units: Number(total.toFixed(1)) })
+      }
+      setWeekTrend(trend)
+
+      setWorkLogs(wlRes.work_logs ?? [])
+      if (txRes?.transactions) setTxns(txRes.transactions)
+      if (stRes?.settlements) setSettlements(stRes.settlements)
+      setSyncState('synced')
+    } catch (err: any) {
+      setSyncState('problem')
+      showToast(err?.message ?? 'Could not refresh data', 'err')
+    } finally {
+      setDataLoading(false)
+    }
+  }, [session])
+
+  useEffect(() => {
+    if (session) void loadWorkspace()
+  }, [session, loadWorkspace])
+
+  useEffect(() => {
+    if (session && activeSiteId) void loadSiteData(activeSiteId, day)
+  }, [session, activeSiteId, day, loadSiteData])
+
+  const activeSiteIdx = Math.max(0, sites.findIndex(s => s.id === activeSiteId))
+  const activeSite = sites[activeSiteIdx] ?? null
+  const workers = useMemo(() => {
+    const dayMap = marksByDate[day] ?? {}
+    return apiWorkers.map((w, idx) => mapApiWorker(w, idx, Object.hasOwn(dayMap, w.id) ? dayMap[w.id] : null))
+  }, [apiWorkers, marksByDate, day])
+
+  const wages = workers.reduce((sum, w) => sum + (w.monthly ? 0 : w.rate * (w.hazri ?? 0)), 0)
+  const current = nav.find(item => item.id === view)
+  const switchView = (next: View) => { setView(next); window.scrollTo(0, 0) }
+
+  // Actions wired to real backend API
+  const saveDayMarks = async (marks: Record<number, Hazri | null>) => {
+    if (!activeSiteId) return
+    const entries = Object.entries(marks)
+      .filter(([, val]) => val !== null)
+      .map(([idxStr, val]) => {
+        const w = workers[Number(idxStr)]
+        return w ? { worker_id: w.apiId, units: Number(val), ot_hours: 0 } : null
+      })
+      .filter(Boolean) as Array<{ worker_id: string; units: number; ot_hours: number }>
+
+    if (entries.length === 0) return
+    setSavingHazri(true)
+    try {
+      await apiFetch('/attendance/day', {
+        method: 'PUT',
+        body: { site_id: activeSiteId, work_date: day, entries },
+      })
+      showToast(en ? `Saved Hazri for ${entries.length} workers` : `${entries.length} मज़दूरों की हाज़री सेव हुई`)
+      await loadSiteData(activeSiteId, day)
+    } catch (err: any) {
+      showToast(err?.message ?? 'Failed to save Hazri', 'err')
+    } finally {
+      setSavingHazri(false)
+    }
+  }
+
+  const copyYesterdayFromApi = async () => {
+    if (!activeSiteId) return
+    try {
+      await apiFetch('/attendance/copy', {
+        method: 'POST',
+        body: { site_id: activeSiteId, from_date: moveDay(day, -1), to_date: day },
+      })
+      showToast(en ? 'Copied yesterday’s Hazri' : 'कल की हाज़री कॉपी हो गई')
+      await loadSiteData(activeSiteId, day)
+    } catch (err: any) {
+      showToast(err?.message ?? 'No yesterday attendance found', 'err')
+    }
+  }
+
+  const saveSingleEditor = async () => {
+    if (editingIdx === null || draftMark === null) return
+    await saveDayMarks({ [editingIdx]: draftMark })
+    hazriDialog.current?.close()
+  }
+
+  const saveNewWorker = async (entry: NewWorker) => {
+    if (!activeSiteId) {
+      showToast(en ? 'Create a site first in More → Settings' : 'पहले "और" में एक साइट बनाएँ', 'err')
+      return
+    }
+    try {
+      const openingVal = Number(openingBaaki)
+      await apiFetch('/workers', {
+        method: 'POST',
+        body: {
+          name: entry.name,
+          phone: entry.mobile,
+          category: workerCategory,
+          rate_type: workerCategory === 'staff' ? 'month' : 'day',
+          rate_paise: rupeesToPaise(entry.rate),
+          site_ids: [activeSiteId],
+          opening_balance_paise: Number.isFinite(openingVal) && openingVal !== 0 ? rupeesToPaise(openingVal) : undefined,
+        },
+      })
+      workerDialog.current?.close()
+      setOpeningBaaki('')
+      showToast(en ? `Added ${entry.name}` : `${entry.name} जुड़ गए`)
+      await loadSiteData(activeSiteId, day)
+    } catch (err: any) {
+      showToast(err?.message ?? 'Failed to add worker', 'err')
+    }
+  }
+
+  const archiveWorker = async (workerApiId: string, workerName: string) => {
+    if (!activeSiteId) return
+    if (!window.confirm(en ? `Archive ${workerName}?` : `${workerName} को आर्काइव करें?`)) return
+    try {
+      await apiFetch(`/workers/${workerApiId}`, { method: 'DELETE' })
+      showToast(en ? `${workerName} archived` : `${workerName} आर्काइव हुए`)
+      await loadSiteData(activeSiteId, day)
+    } catch (err: any) {
+      showToast(err?.message ?? 'Could not archive worker', 'err')
+    }
+  }
+
+  const saveCash = async () => {
+    const val = Number(amount)
+    const w = workers[payWorkerIdx]
+    if (!w || val <= 0) return
+    try {
+      await apiFetch('/transactions', {
+        method: 'POST',
+        idempotencyKey: crypto.randomUUID(),
+        body: {
+          worker_id: w.apiId,
+          site_id: activeSiteId,
+          txn_date: day,
+          type: transaction,
+          amount_paise: rupeesToPaise(val),
+          mode: payMode,
+          note: payNote.trim() || undefined,
+        },
+      })
+      cashDialog.current?.close()
+      setAmount('')
+      setPayNote('')
+      showToast(en ? `Recorded ${money(val)} for ${t(w.name)}` : `${t(w.name)} — ${money(val)} दर्ज हुआ`)
+      if (activeSiteId) await loadSiteData(activeSiteId, day)
+    } catch (err: any) {
+      showToast(err?.message ?? 'Failed to record payment', 'err')
+    }
+  }
+
+  const reverseTxn = async (txnId: string, reason: string) => {
+    try {
+      await apiFetch(`/transactions/${txnId}/reverse`, { method: 'POST', body: { reason } })
+      showToast(en ? 'Entry reversed cleanly' : 'एंट्री रिवर्स हो गई')
+      if (activeSiteId) await loadSiteData(activeSiteId, day)
+    } catch (err: any) {
+      showToast(err?.message ?? 'Failed to reverse', 'err')
+    }
+  }
+
+  const addWorkLog = async (payload: { worker_id: string; work_type_id: string; work_date: string; quantity: number; unit: string; counts_for_pay: boolean; note?: string }) => {
+    if (!activeSiteId) return
+    try {
+      await apiFetch('/worklogs', { method: 'POST', body: { ...payload, site_id: activeSiteId } })
+      showToast(en ? 'Work logged' : 'काम दर्ज हुआ')
+      await loadSiteData(activeSiteId, day)
+    } catch (err: any) {
+      showToast(err?.message ?? 'Could not log work', 'err')
+    }
+  }
+
+  const handleLogout = async () => {
+    try { await apiFetch('/auth/logout', { method: 'POST' }) } catch {}
+    clearTokens()
+    setSession(null)
+    setSites([])
+    setApiWorkers([])
+  }
+
+  if (authLoading) {
+    return (
+      <div data-theme={dark ? 'dark' : 'light'} className="grid min-h-screen place-items-center bg-paper text-primary">
+        <div className="text-center">
+          <div className="text-2xl font-extrabold">HazriBook<span className="text-safety">.</span></div>
+          <p className="mt-2 text-sm text-muted">{en ? 'Loading workspace…' : 'लोड हो रहा है…'}</p>
+        </div>
+      </div>
+    )
+  }
+
+  if (!session) {
+    return (
+      <div data-theme={dark ? 'dark' : 'light'}>
+        <AuthGate en={en} onToggleLang={() => setEn(!en)} onAuthenticated={s => setSession(s)} />
+      </div>
+    )
+  }
+
+  if (pinLocked) {
+    const storedPin = localStorage.getItem('hz_app_pin')
+    return (
+      <div data-theme={dark ? 'dark' : 'light'} className="grid min-h-screen place-items-center bg-navy p-4 text-white">
+        <div className="w-full max-w-xs space-y-4 rounded-2xl bg-surface p-6 text-center text-ink shadow-card">
+          <h1 className="text-xl font-extrabold text-primary">{t(['ऐप लॉक PIN डालें', 'Enter 4-digit PIN'])}</h1>
+          <input
+            type="password"
+            inputMode="numeric"
+            maxLength={4}
+            value={pinInput}
+            onChange={e => { setPinInput(e.target.value); setPinError(false) }}
+            className={`${field} text-center text-2xl tracking-[0.5em] font-extrabold`}
+          />
+          {pinError && <p className="text-sm font-semibold text-due">{t(['गलत PIN', 'Wrong PIN'])}</p>}
+          <Action onClick={() => {
+            if (pinInput === storedPin) { setPinLocked(false); setPinInput('') }
+            else setPinError(true)
+          }}>{t(['खोलें', 'Unlock'])}</Action>
+          <button type="button" onClick={() => { localStorage.removeItem('hz_app_pin'); setPinLocked(false) }} className="text-xs font-semibold text-muted underline">
+            {t(['PIN हटाएँ', 'Reset device PIN'])}
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  const getMark = (dateKey: string, workerIdx: number) => {
+    const w = workers[workerIdx]
+    if (!w) return null
+    const dMap = marksByDate[dateKey]
+    return dMap && Object.hasOwn(dMap, w.apiId) ? dMap[w.apiId] : null
+  }
+
+  return (
+    <div data-theme={dark ? 'dark' : 'light'} className="min-h-screen bg-paper font-sans text-ink">
+      {/* Desktop Sidebar (Clean 8 Tabs, NO Design Studio Clutter) */}
+      <aside className="fixed inset-y-0 left-0 z-20 hidden w-60 flex-col border-r border-line bg-surface lg:flex">
+        <div className="flex h-20 items-center gap-3 border-b border-line px-6">
+          <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-navy text-white"><Icon name="book" /></span>
+          <div className="min-w-0">
+            <div className="text-xl leading-tight font-extrabold tracking-tight text-primary">HazriBook<span className="text-safety">.</span></div>
+            <p className="truncate text-xs text-muted">{session.orgName}</p>
+          </div>
+        </div>
+        <div className="px-4 pt-6">
+          <p className="mb-3 px-3 text-xs font-bold uppercase tracking-wider text-muted">{t(['कार्यस्थल', 'Workspace'])}</p>
+          <nav aria-label={t(['मुख्य मेनू', 'Main navigation'])} className="space-y-1">
+            {nav.map(item => (
+              <button
+                key={item.id}
+                onClick={() => switchView(item.id)}
+                aria-current={view === item.id ? 'page' : undefined}
+                className={`relative flex min-h-13 w-full items-center gap-3 rounded-xl px-3 text-left font-semibold ${
+                  view === item.id ? 'bg-soft text-primary' : 'text-muted hover:bg-paper'
+                }`}
+              >
+                {view === item.id && <span className="absolute inset-y-3 left-0 w-1 rounded-full bg-safety" />}
+                <Icon name={item.icon} />
+                <Bilingual text={item.text} en={en} />
+              </button>
+            ))}
+          </nav>
+        </div>
+        <div className="mt-auto space-y-1 border-t border-line p-4">
+          <button onClick={() => setDark(!dark)} aria-pressed={dark} className="flex min-h-11 w-full items-center gap-3 rounded-xl px-2 text-left text-sm font-semibold text-primary hover:bg-soft">
+            <Icon name={dark ? 'sun' : 'moon'} size={20} />
+            <Bilingual text={dark ? ['लाइट मोड', 'Light mode'] : ['डार्क मोड', 'Dark mode']} en={en} />
+          </button>
+        </div>
+      </aside>
+
+      <div className="lg:pl-60">
+        <header className="border-b border-line bg-surface">
+          <div className="mx-auto flex min-h-20 max-w-[1500px] flex-wrap items-center justify-between gap-x-3 gap-y-1 px-4 py-2 sm:px-8">
+            <div className="hidden items-center gap-2 text-sm text-muted lg:flex">
+              <span>{session.orgName}</span>
+              <Icon name="next" size={16} />
+              <span className="font-bold text-primary">{t(current?.text ?? ['होम', 'Home'])}</span>
+            </div>
+            <div className="flex items-center gap-2 lg:hidden">
+              <span className="grid size-10 place-items-center rounded-xl bg-navy text-white"><Icon name="book" size={22} /></span>
+              <span className="text-xl font-extrabold tracking-tight text-primary">HazriBook<span className="text-safety">.</span></span>
+            </div>
+            <div className="flex items-center gap-2 sm:gap-3">
+              {sites.length > 0 && (
+                <label className="hidden min-h-11 items-center gap-2 rounded-xl border border-line bg-paper pl-3 pr-1 text-primary sm:flex">
+                  <Icon name="pin" size={18} />
+                  <select
+                    aria-label={t(['साइट चुनें', 'Select site'])}
+                    value={activeSiteId ?? ''}
+                    onChange={e => setActiveSiteId(e.target.value)}
+                    className="min-h-10 min-w-[160px] !border-0 !bg-transparent py-1.5 text-sm font-bold text-primary hover:!bg-transparent"
+                  >
+                    {sites.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                  </select>
+                </label>
+              )}
+              <button onClick={() => setEn(!en)} aria-label={en ? 'Switch to Hindi' : 'Switch to English'} className="flex min-h-11 items-center gap-0.5 rounded-xl border border-line p-1 text-sm font-bold text-muted">
+                <span className={`rounded-lg px-2 py-1.5 ${!en ? 'bg-navy text-white' : ''}`}>HI</span>
+                <span className={`rounded-lg px-2 py-1.5 ${en ? 'bg-navy text-white' : ''}`}>EN</span>
+              </button>
+              <button className={`${iconButton} lg:hidden`} aria-label={t(['डार्क मोड', 'Dark mode'])} onClick={() => setDark(!dark)}>
+                <Icon name={dark ? 'sun' : 'moon'} size={21} />
+              </button>
+              <span className="hidden size-10 place-items-center rounded-full bg-[#f6e9da] text-sm font-bold text-[#684422] lg:grid" title={`${session.user.name} (${session.role})`}>
+                {session.user.name.slice(0, 2).toUpperCase()}
+              </span>
+            </div>
+          </div>
+        </header>
+
+        <main className="mx-auto max-w-[1440px] px-4 pt-4 pb-28 sm:px-8 sm:pt-6 lg:pb-12">
+          {!online && <div className="mb-4"><Offline en={en} /></div>}
+
+          {sites.length > 0 && view !== 'more' && (
+            <label className="mb-4 flex min-h-12 items-center gap-2 rounded-xl border border-line bg-surface pl-3 pr-1 text-primary sm:hidden">
+              <Icon name="pin" size={18} />
+              <select
+                aria-label={t(['साइट चुनें', 'Select site'])}
+                value={activeSiteId ?? ''}
+                onChange={e => setActiveSiteId(e.target.value)}
+                className="min-h-11 min-w-0 flex-1 !border-0 !bg-transparent text-sm font-bold text-primary hover:!bg-transparent"
+              >
+                {sites.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </select>
+            </label>
+          )}
+
+          {sites.length === 0 && view !== 'more' ? (
+            <div className={`${card} mx-auto max-w-lg space-y-4 p-8 text-center`}>
+              <h1 className="text-2xl font-extrabold text-primary">{t(['पहली साइट बनाएँ', 'Create your first site'])}</h1>
+              <p className="text-sm text-muted">{t(['हाज़री और मज़दूर जोड़ने के लिए पहले एक साइट बनाएँ।', 'Add a construction site to start tracking workers and Hazri.'])}</p>
+              <Action onClick={() => switchView('more')}>{t(['सेटिंग्स में साइट बनाएँ', 'Go to Settings → Add Site'])}</Action>
+            </div>
+          ) : view === 'overview' ? (
+            <HomeDashboard
+              en={en}
+              businessName={session.orgName}
+              siteName={activeSite?.name ?? ''}
+              site={activeSiteIdx}
+              day={day}
+              todayISO={todayIST()}
+              workers={workers}
+              wages={wages}
+              weekTrend={weekTrend}
+              loading={dataLoading}
+              sync={syncState}
+              onRetry={() => activeSiteId && void loadSiteData(activeSiteId, day)}
+              onMarkHazri={() => switchView('attendance')}
+              onPay={idx => { setPayWorkerIdx(idx ?? 0); setAmount(''); setTransaction('payment'); cashDialog.current?.showModal() }}
+              onAddWorker={() => { setWorkerFormKey(k => k + 1); workerDialog.current?.showModal() }}
+              onOpenReports={() => switchView('reports')}
+              onOpenWorker={idx => { setPayWorkerIdx(idx); setAmount(''); setTransaction('payment'); cashDialog.current?.showModal() }}
+              onOpenWorkers={() => switchView('workers')}
+            />
+          ) : view === 'attendance' ? (
+            <InlineHazriSheet
+              en={en}
+              siteName={activeSite?.name ?? ''}
+              day={day}
+              onDay={setDay}
+              workers={workers}
+              getMark={getMark}
+              saving={savingHazri}
+              isLocked={dayLocked}
+              onSaveDay={saveDayMarks}
+              onCopyYesterday={copyYesterdayFromApi}
+              onOpenDetail={idx => { setEditingIdx(idx); setDraftMark(getMark(day, idx)); hazriDialog.current?.showModal() }}
+            />
+          ) : view === 'workers' ? (
+            <WorkersSection
+              en={en}
+              workers={workers}
+              siteName={activeSite?.name ?? ''}
+              canAdd={session.permissions.canAddWorker}
+              canViewMoney={session.permissions.canViewRatesAndBalances}
+              canPay={session.permissions.canRecordMoney}
+              onAddWorker={() => { setWorkerFormKey(k => k + 1); workerDialog.current?.showModal() }}
+              onPay={idx => { setPayWorkerIdx(idx); setAmount(''); setTransaction('payment'); cashDialog.current?.showModal() }}
+              onOpenReport={apiId => { setReportWorkerApiId(apiId); switchView('reports') }}
+              onArchiveWorker={archiveWorker}
+            />
+          ) : view === 'work' ? (
+            <WorkSection
+              en={en}
+              workers={workers}
+              workTypes={workTypes}
+              entries={workLogs}
+              day={day}
+              onAdd={addWorkLog}
+            />
+          ) : view === 'payments' ? (
+            <PaisaSection
+              en={en}
+              workers={workers}
+              txns={txns}
+              canRecord={session.permissions.canRecordMoney}
+              onOpenKeypad={idx => { setPayWorkerIdx(idx); setAmount(''); setTransaction('payment'); cashDialog.current?.showModal() }}
+              onReverse={reverseTxn}
+            />
+          ) : view === 'settlement' ? (
+            <SettlementSection
+              en={en}
+              day={day}
+              siteId={activeSiteId}
+              settlements={settlements}
+              onPreview={async (period_start, period_end, site_id) => {
+                const res = await apiFetch<{ lines: any[] }>('/settlements/preview', {
+                  method: 'POST',
+                  body: { period_start, period_end, site_id },
+                })
+                return res.lines
+              }}
+              onClosePeriod={async (period_start, period_end, site_id) => {
+                const created = await apiFetch<{ settlement: ApiSettlement }>('/settlements', {
+                  method: 'POST',
+                  body: { period_start, period_end, site_id },
+                })
+                await apiFetch(`/settlements/${created.settlement.id}/close`, {
+                  method: 'POST',
+                  body: { mark_all_paid: false, mode: 'cash' },
+                })
+                showToast(en ? 'Settlement closed & locked' : 'अवधि बंद और लॉक हो गई')
+                if (activeSiteId) await loadSiteData(activeSiteId, day)
+              }}
+            />
+          ) : view === 'reports' ? (
+            <section className="space-y-4">
+              <h1 className="text-[26px] font-extrabold text-primary print:hidden"><Bilingual text={['रिपोर्ट', 'Reports']} en={en} inline /></h1>
+              <PdfTemplates
+                en={en}
+                orgName={session.orgName}
+                siteId={activeSiteId ?? undefined}
+                siteName={activeSite?.name}
+                day={day}
+                workers={workers}
+                initialWorkerApiId={reportWorkerApiId}
+              />
+            </section>
+          ) : (
+            <MoreSection
+              en={en}
+              dark={dark}
+              orgName={session.orgName}
+              role={session.role}
+              sites={sites}
+              settings={orgSettings}
+              members={members}
+              invites={invites}
+              canManage={session.permissions.canManageUsersAndSites}
+              onToggleDark={() => setDark(!dark)}
+              onToggleLang={() => setEn(!en)}
+              onOpenReports={() => switchView('reports')}
+              onOpenSettlement={() => switchView('settlement')}
+              onCreateInvite={async (role, site_ids) => {
+                const res = await apiFetch<{ invite: ApiInvite; whatsapp_message: string }>('/org/members/invite', {
+                  method: 'POST',
+                  body: { role, site_ids },
+                })
+                setInvites(old => [res.invite, ...old])
+                showToast(en ? `Invite code ${res.invite.code} created` : `कोड ${res.invite.code} तैयार है`)
+                return { code: res.invite.code, whatsapp_message: res.whatsapp_message }
+              }}
+              onSaveSettings={async patch => {
+                const res = await apiFetch<{ settings: ApiOrgSettings }>('/org/settings', { method: 'PATCH', body: patch })
+                setOrgSettings(res.settings)
+                showToast(en ? 'Settings saved' : 'नियम सेव हो गए')
+              }}
+              onCreateSite={async (name, address) => {
+                const res = await apiFetch<{ site: SiteItem }>('/sites', { method: 'POST', body: { name, address } })
+                showToast(en ? `Site "${res.site.name}" added` : `"${res.site.name}" जुड़ गई`)
+                await loadWorkspace(res.site.id)
+              }}
+              onLogout={() => void handleLogout()}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Mobile Bottom Nav */}
+      <nav aria-label={t(['मुख्य मेनू', 'Main navigation'])} className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-5 gap-0.5 border-t border-line bg-surface px-1 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] lg:hidden">
+        {nav.filter(item => ['overview', 'attendance', 'workers', 'payments', 'more'].includes(item.id)).map(item => {
+          const active = view === item.id || ((view === 'reports' || view === 'settlement' || view === 'work') && item.id === 'more')
+          return (
+            <button key={item.id} onClick={() => switchView(item.id)} aria-current={active ? 'page' : undefined} className={`flex min-h-14 flex-col items-center justify-center gap-0.5 rounded-xl px-0.5 py-1 text-center text-sm leading-tight font-semibold ${active ? 'bg-soft text-primary' : 'text-muted hover:bg-paper'}`}>
+              <Icon name={item.icon} size={21} />
+              <span>{t(item.text)}</span>
+            </button>
+          )
+        })}
+      </nav>
+
+      {/* Live Toast Notification */}
+      {toast && (
+        <div role="status" className={`fixed inset-x-4 bottom-24 z-50 mx-auto max-w-md rounded-xl px-4 py-3 text-center text-sm font-bold text-white shadow-card lg:bottom-8 ${toast.tone === 'err' ? 'bg-due' : 'bg-navy'}`}>
+          {toast.text}
+        </div>
+      )}
+
+      {/* Single Worker Hazri Detail Dialog */}
+      <dialog ref={hazriDialog} onClose={() => setEditingIdx(null)} className={`${card} fixed inset-x-0 bottom-0 mx-auto max-h-[calc(100%-1rem)] w-full max-w-md overflow-auto rounded-b-none p-5 text-ink backdrop:bg-[#0b1a2c]/60 sm:inset-y-0 sm:m-auto sm:w-[calc(100%-2rem)] sm:rounded-xl`}>
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h2 className="text-[22px] font-semibold text-primary"><Bilingual text={['हाज़री लगाएँ', 'Mark Hazri']} en={en} /></h2>
+            {editingIdx !== null && workers[editingIdx] && <p className="mt-1 text-base text-muted">{t(workers[editingIdx].name)} · {t(dateCopy(day))}</p>}
+          </div>
+          <button className={iconButton} onClick={() => hazriDialog.current?.close()} aria-label={t(['बंद करें', 'Close'])}><Icon name="x" /></button>
+        </div>
+        <div className="mt-5"><HazriChips key={editingIdx} en={en} value={draftMark} onChange={setDraftMark} /></div>
+        <div className="mt-6"><Action disabled={draftMark === null || savingHazri} onClick={() => void saveSingleEditor()}><Bilingual text={['हाज़री सेव करें', 'Save Hazri']} en={en} secondary="text-inherit" /></Action></div>
+      </dialog>
+
+      {/* Money / Ledger Keypad Dialog */}
+      <dialog ref={cashDialog} className={`${card} fixed inset-x-0 bottom-0 mx-auto max-h-[calc(100%-1rem)] w-full max-w-md space-y-3 overflow-auto rounded-b-none p-4 text-ink backdrop:bg-[#0b1a2c]/60 sm:inset-y-0 sm:m-auto sm:w-[calc(100%-2rem)] sm:rounded-xl`}>
+        <div className="flex items-start justify-between gap-2">
+          <h2 className="text-[22px] font-semibold text-primary"><Bilingual text={['रकम दर्ज करें', 'Record amount']} en={en} /></h2>
+          <button className={iconButton} onClick={() => cashDialog.current?.close()} aria-label={t(['बंद करें', 'Close'])}><Icon name="x" /></button>
+        </div>
+        <label className="grid gap-1 text-sm font-semibold">
+          {t(['मज़दूर', 'Worker'])}
+          <select className={field} value={payWorkerIdx} onChange={e => setPayWorkerIdx(Number(e.target.value))}>
+            {workers.map(w => <option key={w.apiId} value={w.id}>{t(w.name)}</option>)}
+          </select>
+        </label>
+        <div role="group" className="grid grid-cols-4 gap-1 rounded-xl bg-soft p-1">
+          {(['payment', 'advance', 'deduction', 'bonus'] as const).map(mode => (
+            <button key={mode} onClick={() => setTransaction(mode)} aria-pressed={transaction === mode} className={`min-h-11 rounded-lg px-1 text-xs font-bold text-primary ${mode === transaction ? 'bg-surface shadow-card' : ''}`}>
+              {t(mode === 'payment' ? ['भुगतान', 'Pay'] : mode === 'advance' ? ['पेशगी', 'Adv'] : mode === 'deduction' ? ['कटौती', 'Ded'] : ['बोनस', 'Bonus'])}
+            </button>
+          ))}
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <select aria-label="Payment mode" value={payMode} onChange={e => setPayMode(e.target.value as 'cash' | 'upi' | 'bank')} className="min-h-10 text-sm">
+            <option value="cash">Cash</option>
+            <option value="upi">UPI</option>
+            <option value="bank">Bank</option>
+          </select>
+          <input className={field} placeholder={t(['नोट (वैकल्पिक)', 'Note (optional)'])} value={payNote} onChange={e => setPayNote(e.target.value)} />
+        </div>
+        <Keypad value={amount} onChange={setAmount} en={en} />
+        {Number(amount) > 0 && workers[payWorkerIdx] && (
+          <div className="flex items-center justify-between rounded-xl bg-paper px-3 py-2 text-sm font-bold">
+            <span className="text-muted">{t(['इसके बाद नया बाकी:', 'New balance:'])}</span>
+            <span className="tabular-nums text-primary">{money(workers[payWorkerIdx].balance + (transaction === 'bonus' ? Number(amount) : -Number(amount)))}</span>
+          </div>
+        )}
+        <Action onClick={() => void saveCash()} disabled={Number(amount) <= 0 || !workers[payWorkerIdx]}>
+          <Bilingual text={['रकम सेव करें', 'Save amount']} en={en} secondary="text-inherit" />
+        </Action>
+      </dialog>
+
+      {/* Add New Worker Dialog */}
+      <dialog ref={workerDialog} className={`${card} fixed inset-x-0 bottom-0 mx-auto max-h-[calc(100%-1rem)] w-full max-w-md space-y-3 overflow-auto rounded-b-none p-4 text-ink backdrop:bg-[#0b1a2c]/60 sm:inset-y-0 sm:m-auto sm:w-[calc(100%-2rem)] sm:rounded-xl`}>
+        <div className="flex items-start justify-between gap-2">
+          <h2 className="text-[22px] font-semibold text-primary"><Bilingual text={['नया मज़दूर', 'New worker']} en={en} /></h2>
+          <button className={iconButton} onClick={() => workerDialog.current?.close()} aria-label={t(['बंद करें', 'Close'])}><Icon name="x" /></button>
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <label className="grid gap-1 text-xs font-semibold">
+            {t(['श्रेणी', 'Category'])}
+            <select value={workerCategory} onChange={e => setWorkerCategory(e.target.value as 'labour' | 'skilled' | 'staff')} className="min-h-10 text-sm">
+              <option value="labour">{t(['मज़दूर', 'Labour'])}</option>
+              <option value="skilled">{t(['मिस्त्री', 'Skilled'])}</option>
+              <option value="staff">{t(['स्टाफ़ (मासिक)', 'Staff (Monthly)'])}</option>
+            </select>
+          </label>
+          <label className="grid gap-1 text-xs font-semibold">
+            {t(['पुरानी बाकी (₹)', 'Opening Baaki (₹)'])}
+            <input type="number" className={field} placeholder="0" value={openingBaaki} onChange={e => setOpeningBaaki(e.target.value)} />
+          </label>
+        </div>
+        <WorkerForm key={workerFormKey} en={en} onSave={entry => void saveNewWorker(entry)} />
+      </dialog>
+    </div>
+  )
+}
