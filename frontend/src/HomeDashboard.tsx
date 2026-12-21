@@ -191,9 +191,9 @@ export default function HomeDashboard({
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           {([
             { icon: 'hazri', title: ['हाज़री लगाएं', 'Mark Hazri'], sub: ['एक टैप 0 · 0.5 · 1 · 1.5 · 2', 'Fast daily sheet'], tone: 'bg-[#e9eff9] text-navy', act: onMarkHazri },
-            { icon: 'paisa', title: ['पैसा / पेशगी दें', 'Give Paisa'], sub: ['एडवांस, भुगतान, कटौती', 'Keypad + UNDO'], tone: 'bg-[#fff0dc] text-[#79480b]', act: () => onPay() },
+            { icon: 'paisa', title: ['पैसा / पेशगी दें', 'Give Paisa'], sub: ['कैश, UPI या बैंक से', 'Cash, UPI or Bank'], tone: 'bg-[#fff0dc] text-[#79480b]', act: () => onPay() },
             { icon: 'worker', title: ['नया मज़दूर', 'Add Worker'], sub: ['मोबाइल, दर, पुरानी बाकी', 'Under 15 seconds'], tone: 'bg-[#e8f2ea] text-[#245c32]', act: onAddWorker },
-            { icon: 'report', title: ['PDF / WhatsApp', 'Reports & PDF'], sub: ['एक-क्लिक हिसाब भेजें', 'Print-ready A4'], tone: 'bg-[#eeeafa] text-[#594173]', act: onOpenReports },
+            { icon: 'report', title: ['PDF / WhatsApp', 'Reports & PDF'], sub: ['स्टेटमेंट और रसीद', 'Statements & receipts'], tone: 'bg-[#eeeafa] text-[#594173]', act: onOpenReports },
           ] as const).map(item => (
             <button
               key={item.icon}
@@ -279,8 +279,8 @@ export default function HomeDashboard({
 
           <section className={`${card} flex items-center justify-between gap-3 p-4`}>
             <div>
-              <div className="text-sm font-bold text-primary">{t(['डेटा स्थिति', 'Sync & Safety'])}</div>
-              <div className="text-xs text-muted">{t(['कोई OTP खर्च नहीं · सुरक्षित ऑफ़लाइन मोड', 'Zero SMS OTP · Offline-first safe'])}</div>
+              <div className="text-sm font-bold text-primary">{t(['डेटा बैकअप', 'Data Safety'])}</div>
+              <div className="text-xs text-muted">{t(['आपका पूरा हिसाब सुरक्षित रूप से सेव है', 'All records safely backed up'])}</div>
             </div>
             <SyncBadge state={sync} en={en} />
           </section>

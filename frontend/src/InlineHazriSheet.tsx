@@ -101,7 +101,7 @@ export default function InlineHazriSheet({
       await onCopyYesterday()
       setDraft({})
       setSavedCard(null)
-      setBanner(['कल की हाज़री कॉपी होकर सेव हो गई।', 'Copied yesterday’s Hazri from server.'])
+      setBanner(['कल की हाज़री कॉपी हो गई — ज़रूरत हो तो बदलाव करें।', 'Copied yesterday’s attendance.'])
       return
     }
     const yday = moveDay(day, -1)

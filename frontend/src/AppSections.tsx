@@ -374,7 +374,7 @@ export function PaisaSection({
           <h1 className="text-[26px] leading-tight font-extrabold text-primary">
             <Bilingual text={['पैसा और खाता', 'Paisa & Ledger']} en={en} inline />
           </h1>
-          <p className="text-sm text-muted">{t(['पेशगी, भुगतान, कटौती और बोनस — अपेंड-ओनली खाता (रिवर्सल समर्थित)', 'Append-only money ledger with audited reversals'])}</p>
+          <p className="text-sm text-muted">{t(['पेशगी, भुगतान, कटौती और बोनस का पूरा हिसाब सुरक्षित रखें', 'Track advances, payments, deductions, and bonuses cleanly'])}</p>
         </div>
         {canRecord && (
           <button type="button" onClick={() => onOpenKeypad(workers[0]?.id ?? 0)} className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-safety px-5 font-extrabold text-[#1e1206] hover:bg-[#ffaa52]">
@@ -645,7 +645,7 @@ export function MoreSection({
 
   const activeCode = latestInvite?.code ?? invites[0]?.code ?? null
   const activeMsg = latestInvite?.msg ?? (activeCode
-    ? `Namaste, aapko "${orgName || t(business)}" HazriBook team me joda gaya hai.\nInvite Code: ${activeCode}\n(OTP ki zarurat nahi.)`
+    ? `Namaste, aapko "${orgName || t(business)}" HazriBook team me joda gaya hai.\nInvite Code: ${activeCode}\nApp khol kar "Invite Code" chunein aur apna password set karein.`
     : '')
 
   return (
@@ -673,8 +673,8 @@ export function MoreSection({
         {/* Team Invite (ZERO SMS OTP) */}
         <section className={`${card} space-y-3 p-5`}>
           <div className="flex items-center justify-between">
-            <h2 className="text-lg font-bold text-primary">{t(['टीम इनवाइट कोड (बिना OTP)', 'Team Invite Code (No OTP)'])}</h2>
-            <span className="rounded-full bg-[#eaf5e9] px-2.5 py-0.5 text-xs font-bold text-credit">₹0 Free</span>
+            <h2 className="text-lg font-bold text-primary">{t(['टीम इनवाइट कोड', 'Team Invite Code'])}</h2>
+            <span className="rounded-full bg-[#eaf5e9] px-2.5 py-0.5 text-xs font-bold text-credit">{t(['आसान जॉइनिंग', 'Quick Join'])}</span>
           </div>
           {canManage && (
             <>
@@ -732,14 +732,14 @@ export function MoreSection({
             </form>
           )}
           <div className="flex items-center justify-between rounded-xl border border-line p-3">
-            <div><strong className="text-sm text-primary">{t(['4-अंक ऐप लॉक PIN', '4-digit App Lock PIN'])}</strong><div className="text-xs text-muted">Offline device security</div></div>
+            <div><strong className="text-sm text-primary">{t(['4-अंक ऐप लॉक PIN', '4-digit App Lock PIN'])}</strong><div className="text-xs text-muted">{t(['इस फ़ोन / कंप्यूटर के लिए सुरक्षा लॉक', 'Extra lock for this device'])}</div></div>
             <button type="button" onClick={() => {
               if (pinOn) { localStorage.removeItem('hz_app_pin'); setPinOn(false) }
               else { const p = window.prompt(en ? 'Enter 4-digit PIN:' : '4 अंकों का PIN डालें:') ?? ''; if (/^\d{4}$/.test(p)) { localStorage.setItem('hz_app_pin', p); setPinOn(true) } }
             }} className={`min-h-10 rounded-full px-4 text-xs font-bold ${pinOn ? 'bg-[#eaf5e9] text-credit' : 'bg-soft text-muted'}`}>{pinOn ? 'ON' : 'OFF'}</button>
           </div>
           <div className="flex items-center justify-between rounded-xl border border-line p-3">
-            <div><strong className="text-sm text-primary">{t(['सिंक स्थिति', 'Sync & Backup'])}</strong><div className="text-xs text-muted">Connected to live HazriBook API</div></div>
+            <div><strong className="text-sm text-primary">{t(['डेटा बैकअप', 'Cloud Backup'])}</strong><div className="text-xs text-muted">{t(['आपका सारा डेटा सुरक्षित रूप से सेव है', 'Your records are safely backed up'])}</div></div>
             <SyncBadge state="synced" en={en} />
           </div>
         </section>

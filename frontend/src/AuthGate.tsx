@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
-import { Action, Bilingual, card, copyAt, field } from './HazriControls'
+import { Action, Bilingual, copyAt, field } from './HazriControls'
 import type { Copy } from './hazri-data'
 import { apiFetch, setTokens } from './lib/api'
 
@@ -117,13 +117,6 @@ export default function AuthGate({
     }
   }
 
-  const fillDemo = () => {
-    setMode('login')
-    setIdentifier('owner@sharmaconstruction.in')
-    setPassword('password123')
-    setError('')
-  }
-
   return (
     <div className="min-h-screen bg-paper px-4 py-8 text-ink sm:py-12">
       <div className="mx-auto grid max-w-5xl overflow-hidden rounded-3xl border border-line bg-surface shadow-card lg:grid-cols-[1.05fr_1fr]">
@@ -146,7 +139,7 @@ export default function AuthGate({
               <span className="grid size-12 place-items-center rounded-2xl bg-safety text-xl font-black text-[#1e1206]">H</span>
               <div>
                 <div className="text-2xl leading-none font-extrabold tracking-tight">HazriBook<span className="text-safety">.</span></div>
-                <div className="mt-1 text-xs font-semibold text-[#cde0f7]">₹0 LIFETIME FREE · NO OTP</div>
+                <div className="mt-1 text-xs font-semibold text-[#cde0f7]">{t(['डिजिटल साइट रजिस्टर', 'DIGITAL SITE REGISTER'])}</div>
               </div>
             </div>
             <button type="button" onClick={onToggleLang} className="min-h-10 rounded-xl border border-white/25 bg-white/10 px-3 text-xs font-bold text-white hover:bg-white/20">
@@ -160,22 +153,22 @@ export default function AuthGate({
             </h1>
             <p className="max-w-md text-base text-[#dce9fa]">
               {t([
-                'SMS OTP के बिना पूरा ठेकेदार खाता। पासवर्ड या 6-अंक WhatsApp इनवाइट कोड से अपनी साइट टीम को जोड़ें।',
-                'Full contractor payroll with zero SMS OTP cost. Sign in with password or join your site team via a 6-character WhatsApp invite code.',
+                'रोज़ की हाज़री, मज़दूरों का हिसाब, पेशगी और भुगतान — सब कुछ अपने फ़ोन और कंप्यूटर पर आसानी से सँभालें।',
+                'Manage daily attendance, worker wages, advances, and settlements across all your sites — simple, accurate, and always backed up.',
               ])}
             </p>
             <ul className="grid gap-2 pt-3 text-sm font-semibold text-[#e7f1fd]">
-              <li>✓ {t(['1-टैप हाज़री (0 · 0.5 · 1 · 1.5 · 2)', '1-tap Hazri (0 · 0.5 · 1 · 1.5 · 2)'])}</li>
-              <li>✓ {t(['सही पैसे का हिसाब (Integer paise ledger)', 'Append-only money ledger (paise exact)'])}</li>
-              <li>✓ {t(['PDF स्टेटमेंट और WhatsApp शेयर', 'Print-ready PDF & WhatsApp statements'])}</li>
-              <li>✓ {t(['ऑफ़लाइन सपोर्ट + मुंशी इनवाइट कोड', 'Offline-first sync + Munshi invite codes'])}</li>
+              <li>✓ {t(['1-टैप में रोज़ की हाज़री (0 · 0.5 · 1 · 1.5 · 2)', '1-tap daily attendance (0 · 0.5 · 1 · 1.5 · 2)'])}</li>
+              <li>✓ {t(['पेशगी, भुगतान और बाकी का सटीक हिसाब', 'Accurate wage, advance & balance tracking'])}</li>
+              <li>✓ {t(['प्रिंट PDF स्टेटमेंट और WhatsApp शेयर', 'Print-ready PDF & WhatsApp statements'])}</li>
+              <li>✓ {t(['मुंशी और अकाउंटेंट को एक कोड से जोड़ें', 'Invite your munshi & accountant in seconds'])}</li>
             </ul>
           </div>
 
           <div className="relative z-10 flex flex-wrap items-center gap-2 text-xs text-[#bdd2eb]">
-            <span className="rounded-full border border-white/20 bg-white/10 px-3 py-1">PostgreSQL / Supabase</span>
-            <span className="rounded-full border border-white/20 bg-white/10 px-3 py-1">JWT + Refresh Rotation</span>
-            <span className="rounded-full border border-white/20 bg-white/10 px-3 py-1">Zero Paid APIs</span>
+            <span className="rounded-full border border-white/20 bg-white/10 px-3 py-1">{t(['सुरक्षित क्लाउड बैकअप', 'Secure Cloud Backup'])}</span>
+            <span className="rounded-full border border-white/20 bg-white/10 px-3 py-1">{t(['मोबाइल और कंप्यूटर', 'Mobile & Desktop'])}</span>
+            <span className="rounded-full border border-white/20 bg-white/10 px-3 py-1">हिंदी + English</span>
           </div>
         </div>
 
@@ -214,7 +207,7 @@ export default function AuthGate({
                     className={field}
                     value={identifier}
                     onChange={e => setIdentifier(e.target.value)}
-                    placeholder="9800000001 / owner@sharmaconstruction.in"
+                    placeholder="9876543210 / name@company.com"
                     autoComplete="username"
                     required
                   />
@@ -251,7 +244,7 @@ export default function AuthGate({
             {mode === 'invite' && (
               <>
                 <h2 className="text-2xl font-extrabold text-primary">
-                  <Bilingual text={['टीम कोड से जुड़ें (बिना OTP)', 'Join Team with Code']} en={en} />
+                  <Bilingual text={['इनवाइट कोड से जुड़ें', 'Join Your Team']} en={en} />
                 </h2>
                 <label className="grid gap-1 text-sm font-semibold">
                   {t(['6-अंक WhatsApp इनवाइट कोड', '6-char WhatsApp Invite Code'])}
@@ -320,23 +313,6 @@ export default function AuthGate({
                 : t(['टीम में जुड़ें', 'Join Team'])}
             </Action>
           </form>
-
-          {/* One-click Dev Demo Hint */}
-          {mode === 'login' && (
-            <div className={`${card} mt-5 flex flex-wrap items-center justify-between gap-2 bg-paper p-3.5 text-xs`}>
-              <div>
-                <div className="font-bold text-primary">{t(['डेमो अकाउंट (लोकल टेस्टिंग)', 'Local Demo Owner'])}</div>
-                <div className="text-muted">9800000001 / owner@sharmaconstruction.in · <code>password123</code></div>
-              </div>
-              <button
-                type="button"
-                onClick={fillDemo}
-                className="min-h-9 rounded-lg border border-navy bg-surface px-3 font-bold text-primary hover:bg-soft"
-              >
-                {t(['डेमो भरें', 'Fill Demo'])}
-              </button>
-            </div>
-          )}
         </div>
       </div>
     </div>

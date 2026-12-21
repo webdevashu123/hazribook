@@ -1562,7 +1562,7 @@ var require_routes2 = __commonJS({
 Aapko "${orgName}" HazriBook team me ${body.role} role se joda gaya hai.
 Invite Code: ${code}
 Join link: ${joinLink}
-(OTP ki zarurat nahi \u2014 app khol kar "Have an invite code?" dabaiye.)`;
+App khol kar "Invite Code" chunein aur apna password set karein.`;
           await (0, context_1.recordAuditLog)(tx, {
             orgId: req.auth.orgId,
             actorUserId: req.auth.userId,

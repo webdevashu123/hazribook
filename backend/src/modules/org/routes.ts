@@ -260,7 +260,7 @@ router.post(
           `Aapko "${orgName}" HazriBook team me ${body.role} role se joda gaya hai.\n` +
           `Invite Code: ${code}\n` +
           `Join link: ${joinLink}\n` +
-          `(OTP ki zarurat nahi — app khol kar "Have an invite code?" dabaiye.)`;
+          `App khol kar "Invite Code" chunein aur apna password set karein.`;
 
         await recordAuditLog(tx, {
           orgId: req.auth!.orgId,
