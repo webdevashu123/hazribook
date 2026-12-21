@@ -131,8 +131,18 @@ var require_client = __commonJS({
     var activeDb = null;
     function createPgClient(connectionString) {
       const isLocal = connectionString.includes("localhost") || connectionString.includes("127.0.0.1");
+      let cleanConn = connectionString;
+      if (!isLocal) {
+        try {
+          const u = new URL(connectionString);
+          u.searchParams.delete("sslmode");
+          cleanConn = u.toString();
+        } catch {
+          cleanConn = connectionString;
+        }
+      }
       const pool = new pg_1.Pool({
-        connectionString,
+        connectionString: cleanConn,
         max: process.env.VERCEL ? 3 : 10,
         idleTimeoutMillis: process.env.VERCEL ? 1e4 : 3e4,
         connectionTimeoutMillis: 1e4,
@@ -4847,13 +4857,15 @@ var require_app = __commonJS({
       app.get("/health", async (_req, res) => {
         let dbConnected = false;
         let tableCount = null;
+        let dbErrorCode = null;
         try {
           const db = (0, client_1.getDb)();
           const r = await db.query(`select count(*)::int as c from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'`);
           dbConnected = true;
           tableCount = Number(r.rows[0]?.c ?? 0);
-        } catch {
+        } catch (err) {
           dbConnected = false;
+          dbErrorCode = typeof err?.code === "string" ? err.code : err?.name ?? "DB_ERROR";
         }
         res.status(dbConnected ? 200 : 503).json({
           ok: dbConnected,
@@ -4861,7 +4873,8 @@ var require_app = __commonJS({
           auth_mode: "password-google-no-otp",
           db_configured: Boolean(env_1.env.databaseUrl),
           db_connected: dbConnected,
-          table_count: tableCount
+          table_count: tableCount,
+          ...dbErrorCode ? { db_error_code: dbErrorCode } : {}
         });
       });
       app.use("/api/v1", routes_1.default);

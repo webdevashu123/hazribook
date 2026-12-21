@@ -38,6 +38,7 @@ export function createApp() {
   app.get('/health', async (_req, res) => {
     let dbConnected = false;
     let tableCount: number | null = null;
+    let dbErrorCode: string | null = null;
     try {
       const db = getDb();
       const r = await db.query<{ c: number }>(
@@ -45,8 +46,9 @@ export function createApp() {
       );
       dbConnected = true;
       tableCount = Number(r.rows[0]?.c ?? 0);
-    } catch {
+    } catch (err: any) {
       dbConnected = false;
+      dbErrorCode = typeof err?.code === 'string' ? err.code : (err?.name ?? 'DB_ERROR');
     }
     res.status(dbConnected ? 200 : 503).json({
       ok: dbConnected,
@@ -55,6 +57,7 @@ export function createApp() {
       db_configured: Boolean(env.databaseUrl),
       db_connected: dbConnected,
       table_count: tableCount,
+      ...(dbErrorCode ? { db_error_code: dbErrorCode } : {}),
     });
   });
 

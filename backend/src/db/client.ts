@@ -23,8 +23,20 @@ let activeDb: DbClient | null = null;
 export function createPgClient(connectionString: string): DbClient {
   const isLocal =
     connectionString.includes('localhost') || connectionString.includes('127.0.0.1');
+  let cleanConn = connectionString;
+  if (!isLocal) {
+    try {
+      const u = new URL(connectionString);
+      // Strip sslmode so pg's explicit ssl: { rejectUnauthorized: false } isn't overridden
+      // by node-postgres treating sslmode=require as verify-full against Supabase's pooler CA
+      u.searchParams.delete('sslmode');
+      cleanConn = u.toString();
+    } catch {
+      cleanConn = connectionString;
+    }
+  }
   const pool = new Pool({
-    connectionString,
+    connectionString: cleanConn,
     max: process.env.VERCEL ? 3 : 10,
     idleTimeoutMillis: process.env.VERCEL ? 10_000 : 30_000,
     connectionTimeoutMillis: 10_000,
