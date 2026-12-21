@@ -25,8 +25,8 @@ export function createPgClient(connectionString: string): DbClient {
     connectionString.includes('localhost') || connectionString.includes('127.0.0.1');
   const pool = new Pool({
     connectionString,
-    max: 10,
-    idleTimeoutMillis: 30_000,
+    max: process.env.VERCEL ? 3 : 10,
+    idleTimeoutMillis: process.env.VERCEL ? 10_000 : 30_000,
     connectionTimeoutMillis: 10_000,
     ssl: isLocal ? undefined : { rejectUnauthorized: false },
   });

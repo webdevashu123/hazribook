@@ -5,6 +5,7 @@
   "description": "HazriBook — Lifetime-free (₹0), NO-OTP labour attendance & payroll app for Indian contractors",
   "scripts": {
     "build": "npm run build --prefix backend && npm run build --prefix frontend",
+    "bundle:api": "npm run build --prefix backend && npx --yes esbuild backend/vercel-entry.ts --bundle --platform=node --format=cjs --target=node22 --outfile=api/index.js --external:express --external:cors --external:helmet --external:jsonwebtoken --external:pg --external:zod --external:dotenv --external:@electric-sql/pglite",
     "dev:backend": "npm run dev --prefix backend",
     "dev:frontend": "npm run dev --prefix frontend",
     "test": "npm test --prefix backend"

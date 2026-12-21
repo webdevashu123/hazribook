@@ -1,3 +1,4 @@
+"use strict";
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -50,7 +51,7 @@ var require_env = __commonJS({
       isProd: process.env.NODE_ENV === "production",
       port: Number(process.env.PORT ?? 4e3),
       corsOrigin: process.env.CORS_ORIGIN ?? "*",
-      databaseUrl: (process.env.DATABASE_URL ?? "").trim(),
+      databaseUrl: (process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.POSTGRES_PRISMA_URL || process.env.POSTGRES_URL_NON_POOLING || "").trim(),
       pgliteDataDir: process.env.PGLITE_DATA_DIR ?? "./.local-pgdata",
       runMigrationsOnStart: (process.env.RUN_MIGRATIONS_ON_START ?? "true").toLowerCase() === "true",
       jwtAccessSecret: process.env.JWT_ACCESS_SECRET && process.env.JWT_ACCESS_SECRET.length >= 16 ? process.env.JWT_ACCESS_SECRET : "hazribook-dev-only-jwt-secret-change-in-production-2026",
@@ -132,8 +133,8 @@ var require_client = __commonJS({
       const isLocal = connectionString.includes("localhost") || connectionString.includes("127.0.0.1");
       const pool = new pg_1.Pool({
         connectionString,
-        max: 10,
-        idleTimeoutMillis: 3e4,
+        max: process.env.VERCEL ? 3 : 10,
+        idleTimeoutMillis: process.env.VERCEL ? 1e4 : 3e4,
         connectionTimeoutMillis: 1e4,
         ssl: isLocal ? void 0 : { rejectUnauthorized: false }
       });
@@ -4818,6 +4819,7 @@ var require_app = __commonJS({
     var cors_1 = __importDefault(require("cors"));
     var helmet_1 = __importDefault(require("helmet"));
     var env_1 = require_env();
+    var client_1 = require_client();
     var rateLimit_1 = require_rateLimit();
     var errorHandler_1 = require_errorHandler();
     var routes_1 = __importDefault(require_routes());
@@ -4842,8 +4844,25 @@ var require_app = __commonJS({
       app.use(express_1.default.json({ limit: "1mb" }));
       const apiLimiter = new rateLimit_1.SlidingWindowRateLimiter(env_1.env.rateLimitApiPerMin, 6e4);
       app.use("/api/v1", (0, rateLimit_1.rateLimitMiddleware)(apiLimiter, (req) => `api:${req.auth?.userId ?? req.ip ?? "unknown"}`));
-      app.get("/health", (_req, res) => {
-        res.json({ ok: true, service: "hazribook-api", auth_mode: "password-google-no-otp" });
+      app.get("/health", async (_req, res) => {
+        let dbConnected = false;
+        let tableCount = null;
+        try {
+          const db = (0, client_1.getDb)();
+          const r = await db.query(`select count(*)::int as c from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'`);
+          dbConnected = true;
+          tableCount = Number(r.rows[0]?.c ?? 0);
+        } catch {
+          dbConnected = false;
+        }
+        res.status(dbConnected ? 200 : 503).json({
+          ok: dbConnected,
+          service: "hazribook-api",
+          auth_mode: "password-google-no-otp",
+          db_configured: Boolean(env_1.env.databaseUrl),
+          db_connected: dbConnected,
+          table_count: tableCount
+        });
       });
       app.use("/api/v1", routes_1.default);
       app.use("/api/v1", routes_2.default);
@@ -4863,16 +4882,19 @@ var require_app = __commonJS({
   }
 });
 
-// api/index.ts
-var index_exports = {};
-__export(index_exports, {
+// backend/vercel-entry.ts
+var vercel_entry_exports = {};
+__export(vercel_entry_exports, {
   default: () => handler
 });
-module.exports = __toCommonJS(index_exports);
+module.exports = __toCommonJS(vercel_entry_exports);
 var import_node_crypto = __toESM(require("node:crypto"));
 var appPromise = null;
+function resolveDbUrl() {
+  return (process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.POSTGRES_PRISMA_URL || process.env.POSTGRES_URL_NON_POOLING || "").trim();
+}
 async function getHandler() {
-  const databaseUrl = (process.env.DATABASE_URL ?? "").trim();
+  const databaseUrl = resolveDbUrl();
   if (!databaseUrl) {
     return (req, res) => {
       res.setHeader("Content-Type", "application/json");
@@ -4885,7 +4907,8 @@ async function getHandler() {
             service: "hazribook-api",
             auth_mode: "password-google-no-otp",
             db_configured: false,
-            message: "Add DATABASE_URL (Supabase Postgres URI) in Vercel Project Settings -> Environment Variables to enable live database persistence."
+            db_connected: false,
+            message: "Add DATABASE_URL (Supabase IPv4 Pooler URI) in Vercel Project Settings -> Environment Variables, then redeploy."
           })
         );
         return;
@@ -4895,16 +4918,16 @@ async function getHandler() {
         JSON.stringify({
           error: {
             code: "DB_NOT_CONFIGURED",
-            message: "Database not configured yet. Add DATABASE_URL in Vercel Project Settings -> Environment Variables and redeploy."
+            message: "Database not configured yet. Add DATABASE_URL (Supabase IPv4 Pooler URI) in Vercel Project Settings -> Environment Variables and redeploy."
           }
         })
       );
     };
   }
-  if (!process.env.JWT_ACCESS_SECRET) {
+  if (!process.env.JWT_ACCESS_SECRET || process.env.JWT_ACCESS_SECRET.length < 16) {
     process.env.JWT_ACCESS_SECRET = import_node_crypto.default.randomBytes(32).toString("base64url");
   }
-  if (!process.env.FIELD_ENCRYPTION_KEY) {
+  if (!process.env.FIELD_ENCRYPTION_KEY || process.env.FIELD_ENCRYPTION_KEY.length < 16) {
     process.env.FIELD_ENCRYPTION_KEY = import_node_crypto.default.randomBytes(32).toString("base64url");
   }
   if (!appPromise) {

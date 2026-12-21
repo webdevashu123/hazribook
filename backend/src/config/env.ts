@@ -9,7 +9,13 @@ export const env = {
   port: Number(process.env.PORT ?? 4000),
   corsOrigin: process.env.CORS_ORIGIN ?? '*',
 
-  databaseUrl: (process.env.DATABASE_URL ?? '').trim(),
+  databaseUrl: (
+    process.env.DATABASE_URL ||
+    process.env.POSTGRES_URL ||
+    process.env.POSTGRES_PRISMA_URL ||
+    process.env.POSTGRES_URL_NON_POOLING ||
+    ''
+  ).trim(),
   pgliteDataDir: process.env.PGLITE_DATA_DIR ?? './.local-pgdata',
   runMigrationsOnStart: (process.env.RUN_MIGRATIONS_ON_START ?? 'true').toLowerCase() === 'true',
 
