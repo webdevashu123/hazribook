@@ -822,6 +822,7 @@ export default function App() {
                 siteName={activeSite?.name}
                 day={day}
                 workers={workers}
+                txns={txns}
                 initialWorkerApiId={reportWorkerApiId}
               />
             </section>
