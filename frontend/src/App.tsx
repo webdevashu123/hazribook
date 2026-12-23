@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Action, Bilingual, card, field, HazriChips, iconButton, Keypad, Offline } from './HazriControls'
-import { ActionSpinner, BootBlueprintLoader, PaisaCoinLoader, TopApiBar } from './Loaders'
-import { InstallAppBanner, usePwaInstall } from './InstallBanner'
+import { ActionSpinner, BootBlueprintLoader, HazriStampLoader, HomeSkeletonLoader, PaisaCoinLoader, TopApiBar } from './Loaders'
+import { usePwaInstall } from './InstallBanner'
 import { dateCopy, money, moveDay } from './hazri-data'
 import type { Copy, Hazri } from './hazri-data'
 import AuthGate from './AuthGate'
@@ -110,6 +110,8 @@ export default function App() {
   const [savingHazri, setSavingHazri] = useState(false)
   const [savingCash, setSavingCash] = useState(false)
   const [dataLoading, setDataLoading] = useState(false)
+  const [workspaceReady, setWorkspaceReady] = useState(false)
+  const [siteDataReady, setSiteDataReady] = useState(false)
   const [apiBusy, setApiBusy] = useState(false)
 
   // Dialog states
@@ -231,6 +233,8 @@ export default function App() {
     } catch (err: any) {
       setSyncState('problem')
       showToast(err?.message ?? 'Failed to load workspace', 'err')
+    } finally {
+      setWorkspaceReady(true)
     }
   }, [session])
 
@@ -294,15 +298,23 @@ export default function App() {
       showToast(err?.message ?? 'Could not refresh data', 'err')
     } finally {
       setDataLoading(false)
+      setSiteDataReady(true)
     }
   }, [session])
 
   useEffect(() => {
-    if (session) void loadWorkspace()
+    if (session) {
+      setWorkspaceReady(false)
+      setSiteDataReady(false)
+      void loadWorkspace()
+    }
   }, [session, loadWorkspace])
 
   useEffect(() => {
-    if (session && activeSiteId) void loadSiteData(activeSiteId, day)
+    if (session && activeSiteId) {
+      setSiteDataReady(false)
+      void loadSiteData(activeSiteId, day)
+    }
   }, [session, activeSiteId, day, loadSiteData])
 
   const activeSiteIdx = Math.max(0, sites.findIndex(s => s.id === activeSiteId))
@@ -536,7 +548,14 @@ export default function App() {
     clearTokens()
     setSession(null)
     setSites([])
+    setActiveSiteId(null)
     setApiWorkers([])
+    setArchivedWorkers([])
+    setTxns([])
+    setWorkLogs([])
+    setSettlements([])
+    setWorkspaceReady(false)
+    setSiteDataReady(false)
   }
 
   if (authLoading) {
@@ -669,15 +688,6 @@ export default function App() {
         </header>
 
         <main className="mx-auto max-w-[1440px] px-4 pt-4 pb-28 sm:px-8 sm:pt-6 lg:pb-12">
-          <InstallAppBanner
-            en={en}
-            canPrompt={pwa.canPrompt}
-            installed={pwa.installed}
-            isIOS={pwa.isIOS}
-            iosGuide={pwa.iosGuide}
-            onInstall={() => void pwa.triggerInstall()}
-            onCloseIos={pwa.closeIosGuide}
-          />
           {!online && <div className="mb-4"><Offline en={en} /></div>}
 
           {sites.length > 0 && view !== 'more' && (
@@ -694,7 +704,9 @@ export default function App() {
             </label>
           )}
 
-          {sites.length === 0 && view !== 'more' ? (
+          {!workspaceReady && view !== 'more' ? (
+            <HomeSkeletonLoader en={en} />
+          ) : sites.length === 0 && view !== 'more' ? (
             <div className={`${card} mx-auto max-w-lg space-y-4 p-8 text-center`}>
               <h1 className="text-2xl font-extrabold text-primary">{t(['पहली साइट बनाएँ', 'Create your first site'])}</h1>
               <p className="text-sm text-muted">{t(['हाज़री और मज़दूर जोड़ने के लिए पहले एक साइट बनाएँ।', 'Add a construction site to start tracking workers and Hazri.'])}</p>
@@ -711,7 +723,7 @@ export default function App() {
               workers={workers}
               wages={wages}
               weekTrend={weekTrend}
-              loading={dataLoading}
+              loading={!siteDataReady || dataLoading}
               sync={syncState}
               onRetry={() => activeSiteId && void loadSiteData(activeSiteId, day)}
               onMarkHazri={() => switchView('attendance')}
@@ -722,6 +734,9 @@ export default function App() {
               onOpenWorkers={() => switchView('workers')}
             />
           ) : view === 'attendance' ? (
+            !siteDataReady ? (
+              <HazriStampLoader en={en} label={['हाज़री रजिस्टर लोड हो रहा है…', 'Loading attendance register…']} />
+            ) : (
             <InlineHazriSheet
               en={en}
               siteName={activeSite?.name ?? ''}
@@ -735,12 +750,13 @@ export default function App() {
               onCopyYesterday={copyYesterdayFromApi}
               onOpenDetail={idx => { setEditingIdx(idx); setDraftMark(getMark(day, idx)); hazriDialog.current?.showModal() }}
             />
+            )
           ) : view === 'workers' ? (
             <WorkersSection
               en={en}
               workers={workers}
               siteName={activeSite?.name ?? ''}
-              loading={dataLoading}
+              loading={!siteDataReady || dataLoading}
               canAdd={session.permissions.canAddWorker}
               canViewMoney={session.permissions.canViewRatesAndBalances}
               canPay={session.permissions.canRecordMoney}
@@ -757,6 +773,7 @@ export default function App() {
               workTypes={workTypes}
               entries={workLogs}
               day={day}
+              loading={!siteDataReady || dataLoading}
               onAdd={addWorkLog}
             />
           ) : view === 'payments' ? (
@@ -764,6 +781,7 @@ export default function App() {
               en={en}
               workers={workers}
               txns={txns}
+              loading={!siteDataReady || dataLoading}
               canRecord={session.permissions.canRecordMoney}
               onOpenKeypad={idx => { setPayWorkerIdx(idx); setAmount(''); setTransaction('payment'); cashDialog.current?.showModal() }}
               onReverse={reverseTxn}

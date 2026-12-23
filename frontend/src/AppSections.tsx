@@ -260,6 +260,7 @@ export function WorkSection({
   workTypes,
   entries,
   day,
+  loading,
   onAdd,
 }: {
   en: boolean
@@ -267,6 +268,7 @@ export function WorkSection({
   workTypes: ApiWorkType[]
   entries: ApiWorkLog[]
   day: string
+  loading?: boolean
   onAdd: (payload: {
     worker_id: string
     work_type_id: string
@@ -356,6 +358,9 @@ export function WorkSection({
 
       {busy && <WorkBrickLoader en={en} />}
 
+      {loading && entries.length === 0 ? (
+        <WorkBrickLoader en={en} label={['काम की सूची लोड हो रही है…', 'Loading work logs…']} />
+      ) : (
       <div className={`${card} overflow-hidden`}>
         {entries.length === 0 ? (
           <p className="p-6 text-center text-sm text-muted">{t(['अभी कोई काम दर्ज नहीं है।', 'No work logs recorded yet.'])}</p>
@@ -375,6 +380,7 @@ export function WorkSection({
           </ul>
         )}
       </div>
+      )}
     </div>
   )
 }
@@ -386,6 +392,7 @@ export function PaisaSection({
   en,
   workers,
   txns,
+  loading,
   canRecord,
   onOpenKeypad,
   onReverse,
@@ -393,6 +400,7 @@ export function PaisaSection({
   en: boolean
   workers: MappedWorker[]
   txns: ApiTxn[]
+  loading?: boolean
   canRecord: boolean
   onOpenKeypad: (workerId: number) => void
   onReverse: (txnId: string, reason: string) => Promise<void>
@@ -436,9 +444,9 @@ export function PaisaSection({
       </div>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <div className={`${card} p-4`}><div className="text-sm font-semibold text-muted">{t(['कुल देना है', 'Total Dena hai'])}</div><div className="mt-1 text-2xl font-extrabold tabular-nums text-due">{money(totalDue)}</div></div>
-        <div className={`${card} p-4`}><div className="text-sm font-semibold text-muted">{t(['कुल लेना है (पेशगी)', 'Advance excess'])}</div><div className="mt-1 text-2xl font-extrabold tabular-nums text-credit">{money(totalAdv)}</div></div>
-        <div className={`${card} p-4`}><div className="text-sm font-semibold text-muted">{t(['कुल भुगतान', 'Total Paid'])}</div><div className="mt-1 text-2xl font-extrabold tabular-nums text-primary">{money(totalPaid)}</div></div>
+        <div className={`${card} p-4`}><div className="text-sm font-semibold text-muted">{t(['कुल देना है', 'Total Dena hai'])}</div><div className="mt-1 text-2xl font-extrabold tabular-nums text-due">{loading && workers.length === 0 ? '—' : money(totalDue)}</div></div>
+        <div className={`${card} p-4`}><div className="text-sm font-semibold text-muted">{t(['कुल लेना है (पेशगी)', 'Advance excess'])}</div><div className="mt-1 text-2xl font-extrabold tabular-nums text-credit">{loading && workers.length === 0 ? '—' : money(totalAdv)}</div></div>
+        <div className={`${card} p-4`}><div className="text-sm font-semibold text-muted">{t(['कुल भुगतान', 'Total Paid'])}</div><div className="mt-1 text-2xl font-extrabold tabular-nums text-primary">{loading && txns.length === 0 ? '—' : money(totalPaid)}</div></div>
       </div>
 
       {reverseBusy && <PaisaCoinLoader en={en} label={['एंट्री उलटी जा रही है…', 'Reversing entry…']} />}
@@ -452,7 +460,9 @@ export function PaisaSection({
       </div>
 
       <div className={`${card} overflow-x-auto`}>
-        {visible.length === 0 ? (
+        {loading && txns.length === 0 ? (
+          <PaisaCoinLoader en={en} label={['हिसाब लोड हो रहा है…', 'Loading ledger…']} />
+        ) : visible.length === 0 ? (
           <p className="p-6 text-center text-sm text-muted">{t(['कोई लेनदेन नहीं मिला।', 'No transactions yet.'])}</p>
         ) : (
           <table className="w-full text-left text-sm tabular-nums">
@@ -517,14 +527,16 @@ export function SettlementSection({
   const [periodStart, setPeriodStart] = useState(`${day.slice(0, 7)}-01`)
   const [periodEnd, setPeriodEnd] = useState(day)
   const [lines, setLines] = useState<ApiSettlementLine[]>([])
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [closing, setClosing] = useState(false)
   const [confirmOpen, setConfirmOpen] = useState(false)
   const t = (c: Copy) => copyAt(en, c)
 
   const loadPreview = async () => {
+    if (!siteId) { setLoading(false); return }
     setLoading(true)
     try {
-      const data = await onPreview(periodStart, periodEnd, siteId ?? undefined)
+      const data = await onPreview(periodStart, periodEnd, siteId)
       setLines(data)
     } finally {
       setLoading(false)
@@ -562,7 +574,7 @@ export function SettlementSection({
         </button>
         <div className="ml-auto text-right">
           <div className="text-xs font-semibold text-muted">{t(['कुल देय', 'Total Payable'])}</div>
-          <div className="text-xl font-extrabold tabular-nums text-due">{money(totalPayable)}</div>
+          <div className="text-xl font-extrabold tabular-nums text-due">{loading ? '—' : money(totalPayable)}</div>
         </div>
       </div>
 
@@ -572,12 +584,22 @@ export function SettlementSection({
         <div className={`${card} flex flex-wrap items-center justify-between gap-3 border-due bg-[#fff7f7] p-4`}>
           <p className="text-sm font-bold text-due">{t(['पक्का बंद करें? इसके बाद इस अवधि की एंट्री लॉक हो जाएँगी।', 'Confirm close? Entries in this period will be locked.'])}</p>
           <div className="flex gap-2">
-            <Action kind="secondary" onClick={() => setConfirmOpen(false)}>{t(['रद्द', 'Cancel'])}</Action>
-            <Action kind="danger" onClick={async () => { await onClosePeriod(periodStart, periodEnd, siteId ?? undefined); setConfirmOpen(false); await loadPreview() }}>{t(['हाँ, लॉक करें', 'Confirm Lock'])}</Action>
+            <Action kind="secondary" disabled={closing} onClick={() => setConfirmOpen(false)}>{t(['रद्द', 'Cancel'])}</Action>
+            <Action kind="danger" disabled={closing} onClick={async () => {
+              setClosing(true)
+              try {
+                await onClosePeriod(periodStart, periodEnd, siteId ?? undefined)
+                setConfirmOpen(false)
+                await loadPreview()
+              } finally {
+                setClosing(false)
+              }
+            }}>{closing ? <ActionSpinner /> : null}{t(closing ? ['लॉक हो रहा है…', 'Locking…'] : ['हाँ, लॉक करें', 'Confirm Lock'])}</Action>
           </div>
         </div>
       )}
 
+      {!loading && (
       <div className={`${card} overflow-x-auto`}>
         <table className="w-full text-left text-sm tabular-nums">
           <thead className="bg-soft text-primary">
@@ -598,6 +620,7 @@ export function SettlementSection({
           </tbody>
         </table>
       </div>
+      )}
 
       {settlements.length > 0 && (
         <section className={`${card} p-4`}>
