@@ -3,6 +3,7 @@ import { Avatar, Bilingual, card, copyAt, DateStrip, Empty, iconButton, statusOp
 import { dateCopy, money, moveDay, roles } from './hazri-data'
 import type { Copy, Hazri, Worker } from './hazri-data'
 import { HomeIcon } from './MobileHome'
+import { ActionSpinner, HazriStampLoader } from './Loaders'
 
 export type HazriCrewWorker = Worker & { id: number }
 
@@ -195,6 +196,9 @@ export default function InlineHazriSheet({
           </div>
         </div>
       </section>
+
+      {/* Live Stamp Loader when saving / copying */}
+      {saving && <HazriStampLoader en={en} />}
 
       {/* Saved Confirmation Card */}
       {savedCard && (
@@ -401,12 +405,15 @@ export default function InlineHazriSheet({
               </div>
               <button
                 type="button"
+                disabled={saving}
                 onClick={saveAll}
-                className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-safety px-6 font-extrabold text-[#1e1206] shadow-md transition hover:bg-[#ffaa52] active:scale-[0.98]"
+                className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-safety px-6 font-extrabold text-[#1e1206] shadow-md transition hover:bg-[#ffaa52] active:scale-[0.98] disabled:opacity-70"
               >
-                <HomeIcon name="hazri" size={20} />
+                {saving ? <ActionSpinner className="size-5" /> : <HomeIcon name="hazri" size={20} />}
                 <span>
-                  {dirtyCount > 0
+                  {saving
+                    ? t(['सेव हो रहा है…', 'Saving…'])
+                    : dirtyCount > 0
                     ? t([`हाज़री सेव करें (${dirtyCount})`, `Save Changes (${dirtyCount})`])
                     : t(['हाज़री सेव करें', 'Save Hazri'])}
                 </span>

@@ -2,6 +2,7 @@ import { createApp } from './app';
 import { env } from './config/env';
 import { initDb } from './db/client';
 import { runMigrations } from './db/migrate';
+import { maybeRunDailyRetention } from './db/retention';
 
 async function main() {
   const db = await initDb();
@@ -11,6 +12,10 @@ async function main() {
     await runMigrations(db, { seed: !env.isProd && db.kind === 'pglite' });
     console.log('[hazribook-api] Migrations applied.');
   }
+
+  // Run 2-year data retention on startup and daily thereafter
+  void maybeRunDailyRetention(db);
+  setInterval(() => void maybeRunDailyRetention(db), 24 * 60 * 60 * 1000).unref();
 
   const app = createApp();
   const server = app.listen(env.port, () => {

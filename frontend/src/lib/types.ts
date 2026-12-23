@@ -30,6 +30,7 @@ export type MappedWorker = Worker & {
   category: ApiWorker['category']
   idLast4?: string | null
   upiId?: string | null
+  notes?: string | null
   rateType: 'day' | 'month' | 'hour'
 }
 
@@ -165,6 +166,7 @@ export function mapApiWorker(w: ApiWorker, idx: number, hazri: number | null): M
     mobile: w.phone_e164,
     idLast4: w.id_last4,
     upiId: w.upi_id,
+    notes: w.notes,
     hazri,
     balance: paiseToRupees(w.balance_paise),
   }

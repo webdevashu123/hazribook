@@ -2,6 +2,7 @@ import { Avatar, Balance, Bilingual, card, copyAt, SyncBadge } from './HazriCont
 import { business, dateCopy, money, roles, sampleDate, sites } from './hazri-data'
 import type { Copy, Worker } from './hazri-data'
 import { HomeIcon } from './MobileHome'
+import { HomeSkeletonLoader } from './Loaders'
 
 const weekUnits = [36.5, 38, 39.5, 34, 40.5, 42, 41.5]
 const weekLabels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
@@ -60,15 +61,7 @@ export default function HomeDashboard({
   const isToday = day === (todayISO ?? sampleDate)
 
   if (loading && workers.length === 0) {
-    return (
-      <div className="space-y-4 animate-pulse" aria-busy="true">
-        <div className="h-36 rounded-2xl bg-navy/85" />
-        <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
-          {[0, 1, 2, 3].map(i => <div key={i} className="h-24 rounded-2xl border border-line bg-surface" />)}
-        </div>
-        <div className="h-48 rounded-2xl border border-line bg-surface" />
-      </div>
-    )
+    return <HomeSkeletonLoader en={en} />
   }
 
   const allDone = workers.length > 0 && pending === 0

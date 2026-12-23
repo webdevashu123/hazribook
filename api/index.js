@@ -2048,10 +2048,15 @@ var require_routes4 = __commonJS({
         const canSeeMoney = req.auth.permissions.canViewRatesAndBalances;
         const workers = await (0, context_1.withOrgTransaction)(req.auth.orgId, async (tx) => {
           const params = [req.auth.orgId];
-          const where = ["w.org_id = $1", "w.deleted_at is null"];
-          if (status !== "all") {
-            params.push(status);
-            where.push(`w.status = $${params.length}`);
+          const where = ["w.org_id = $1"];
+          if (status === "archived") {
+            where.push(`w.status = 'archived'`);
+          } else {
+            where.push("w.deleted_at is null");
+            if (status !== "all") {
+              params.push(status);
+              where.push(`w.status = $${params.length}`);
+            }
           }
           if (category) {
             params.push(category);
@@ -2235,6 +2240,13 @@ var require_routes4 = __commonJS({
           const cur = await tx.query(`select * from workers where id = $1 and org_id = $2 and deleted_at is null`, [req.params.id, req.auth.orgId]);
           if (!cur.rows[0])
             throw errors_1.AppError.notFound("WORKER_NOT_FOUND", "Worker not found");
+          if (phoneE164 && phoneE164 !== cur.rows[0].phone_e164) {
+            const dup = await tx.query(`select id, name from workers
+             where org_id = $1 and phone_e164 = $2 and id <> $3 and deleted_at is null`, [req.auth.orgId, phoneE164, req.params.id]);
+            if (dup.rows.length > 0) {
+              throw errors_1.AppError.conflict("DUPLICATE_WORKER_PHONE", `A worker named "${dup.rows[0].name}" already uses ${phoneE164}.`, { existing_worker_id: dup.rows[0].id });
+            }
+          }
           const r = await tx.query(`update workers
            set name = coalesce($1, name),
                phone_e164 = coalesce($2, phone_e164),
@@ -4895,6 +4907,89 @@ var require_app = __commonJS({
   }
 });
 
+// backend/dist/db/retention.js
+var require_retention = __commonJS({
+  "backend/dist/db/retention.js"(exports2) {
+    "use strict";
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.twoYearsAgoISO = twoYearsAgoISO;
+    exports2.purgeRecordsOlderThan2Years = purgeRecordsOlderThan2Years;
+    exports2.maybeRunDailyRetention = maybeRunDailyRetention;
+    var RETENTION_YEARS = 2;
+    var DAY_MS = 24 * 60 * 60 * 1e3;
+    var lastPurgeAt = 0;
+    function twoYearsAgoISO() {
+      const ist = new Date(Date.now() + 5.5 * 60 * 60 * 1e3);
+      ist.setUTCFullYear(ist.getUTCFullYear() - RETENTION_YEARS);
+      return ist.toISOString().slice(0, 10);
+    }
+    async function purgeRecordsOlderThan2Years(db) {
+      const cutoffDate = twoYearsAgoISO();
+      const cutoffIso = new Date(Date.now() - RETENTION_YEARS * 365 * DAY_MS).toISOString();
+      return db.transaction(async (tx) => {
+        const att = await tx.query(`delete from attendance where work_date < $1::date`, [cutoffDate]);
+        const wl = await tx.query(`delete from work_logs where work_date < $1::date`, [cutoffDate]);
+        await tx.query(`update transactions t
+       set reverses_txn_id = null
+       where t.reverses_txn_id is not null
+         and exists (
+           select 1 from transactions old_t
+           where old_t.id = t.reverses_txn_id and old_t.txn_date < $1::date
+         )`, [cutoffDate]);
+        const txn = await tx.query(`delete from transactions where txn_date < $1::date`, [cutoffDate]);
+        const slines = await tx.query(`delete from settlement_lines
+       where settlement_id in (select id from settlements where period_end < $1::date)`, [cutoffDate]);
+        const settle = await tx.query(`delete from settlements s
+       where s.period_end < $1::date
+         and not exists (select 1 from attendance a where a.settlement_id = s.id)
+         and not exists (select 1 from work_logs w where w.settlement_id = s.id)
+         and not exists (select 1 from transactions t where t.settlement_id = s.id)`, [cutoffDate]);
+        const exp = await tx.query(`delete from exports where created_at < $1::timestamptz`, [cutoffIso]);
+        const aud = await tx.query(`delete from audit_log where created_at < $1::timestamptz`, [cutoffIso]);
+        const chg = await tx.query(`delete from change_log where created_at < $1::timestamptz`, [cutoffIso]);
+        const syn = await tx.query(`delete from sync_ops where created_at < $1::timestamptz`, [cutoffIso]);
+        const idem = await tx.query(`delete from idempotency_keys where created_at < $1::timestamptz`, [cutoffIso]);
+        const tok = await tx.query(`delete from refresh_tokens
+       where expires_at < now() - interval '7 days'
+          or (revoked_at is not null and revoked_at < now() - interval '30 days')`);
+        const inv = await tx.query(`delete from invitations
+       where expires_at < $1::timestamptz
+          or (accepted_at is not null and accepted_at < $1::timestamptz)
+          or (revoked_at is not null and revoked_at < $1::timestamptz)`, [cutoffIso]);
+        return {
+          cutoffDate,
+          deleted: {
+            attendance: att.rowCount,
+            work_logs: wl.rowCount,
+            transactions: txn.rowCount,
+            settlement_lines: slines.rowCount,
+            settlements: settle.rowCount,
+            exports: exp.rowCount,
+            audit_log: aud.rowCount,
+            change_log: chg.rowCount,
+            sync_ops: syn.rowCount,
+            idempotency_keys: idem.rowCount,
+            refresh_tokens: tok.rowCount,
+            invitations: inv.rowCount
+          }
+        };
+      });
+    }
+    async function maybeRunDailyRetention(db) {
+      const now = Date.now();
+      if (now - lastPurgeAt < DAY_MS)
+        return;
+      lastPurgeAt = now;
+      try {
+        await purgeRecordsOlderThan2Years(db);
+      } catch (err) {
+        lastPurgeAt = 0;
+        console.error("[retention] 2-year cleanup failed:", err instanceof Error ? err.message : "unknown");
+      }
+    }
+  }
+});
+
 // backend/vercel-entry.ts
 var vercel_entry_exports = {};
 __export(vercel_entry_exports, {
@@ -4947,7 +5042,9 @@ async function getHandler() {
     appPromise = (async () => {
       const { initDb } = await Promise.resolve().then(() => __toESM(require_client()));
       const { createApp } = await Promise.resolve().then(() => __toESM(require_app()));
-      await initDb();
+      const { maybeRunDailyRetention } = await Promise.resolve().then(() => __toESM(require_retention()));
+      const db = await initDb();
+      void maybeRunDailyRetention(db);
       return createApp();
     })();
   }

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Action, Bilingual, card, field, HazriChips, iconButton, Keypad, Offline } from './HazriControls'
+import { ActionSpinner, BootBlueprintLoader, PaisaCoinLoader, TopApiBar } from './Loaders'
+import { InstallAppBanner, usePwaInstall } from './InstallBanner'
 import { dateCopy, money, moveDay } from './hazri-data'
 import type { Copy, Hazri } from './hazri-data'
 import AuthGate from './AuthGate'
@@ -22,6 +24,7 @@ import type {
   ApiWorker,
   ApiWorkLog,
   ApiWorkType,
+  MappedWorker,
   SiteItem,
 } from './lib/types'
 
@@ -78,7 +81,11 @@ export default function App() {
   const [pinInput, setPinInput] = useState('')
   const [pinError, setPinError] = useState(false)
 
-  const [view, setView] = useState<View>('overview')
+  const [view, setView] = useState<View>(() => {
+    const tab = new URLSearchParams(window.location.search).get('tab')
+    return nav.some(item => item.id === tab) ? (tab as View) : 'overview'
+  })
+  const pwa = usePwaInstall()
   const [day, setDay] = useState(() => todayIST())
   const [online, setOnline] = useState(navigator.onLine)
   const [syncState, setSyncState] = useState<'synced' | 'waiting' | 'problem'>('synced')
@@ -88,6 +95,7 @@ export default function App() {
   const [sites, setSites] = useState<SiteItem[]>([])
   const [activeSiteId, setActiveSiteId] = useState<string | null>(null)
   const [apiWorkers, setApiWorkers] = useState<ApiWorker[]>([])
+  const [archivedWorkers, setArchivedWorkers] = useState<ApiWorker[]>([])
   const [marksByDate, setMarksByDate] = useState<Record<string, Record<string, number | null>>>({})
   const [dayLocked, setDayLocked] = useState(false)
   const [weekTrend, setWeekTrend] = useState<{ label: string; units: number }[]>([])
@@ -100,7 +108,9 @@ export default function App() {
   const [invites, setInvites] = useState<ApiInvite[]>([])
   const [reportWorkerApiId, setReportWorkerApiId] = useState<string | null>(null)
   const [savingHazri, setSavingHazri] = useState(false)
+  const [savingCash, setSavingCash] = useState(false)
   const [dataLoading, setDataLoading] = useState(false)
+  const [apiBusy, setApiBusy] = useState(false)
 
   // Dialog states
   const [editingIdx, setEditingIdx] = useState<number | null>(null)
@@ -113,10 +123,20 @@ export default function App() {
   const [workerFormKey, setWorkerFormKey] = useState(0)
   const [workerCategory, setWorkerCategory] = useState<'labour' | 'skilled' | 'staff'>('labour')
   const [openingBaaki, setOpeningBaaki] = useState('')
+  const [editingWorker, setEditingWorker] = useState<MappedWorker | null>(null)
+  const [editName, setEditName] = useState('')
+  const [editPhone, setEditPhone] = useState('')
+  const [editCategory, setEditCategory] = useState<ApiWorker['category']>('labour')
+  const [editRate, setEditRate] = useState('')
+  const [editRateType, setEditRateType] = useState<'day' | 'month' | 'hour'>('day')
+  const [editUpi, setEditUpi] = useState('')
+  const [editNotes, setEditNotes] = useState('')
+  const [savingEdit, setSavingEdit] = useState(false)
 
   const hazriDialog = useRef<HTMLDialogElement>(null)
   const cashDialog = useRef<HTMLDialogElement>(null)
   const workerDialog = useRef<HTMLDialogElement>(null)
+  const editWorkerDialog = useRef<HTMLDialogElement>(null)
 
   const t = (copy: Copy) => copy[en ? 1 : 0]
   const showToast = (text: string, tone: 'ok' | 'err' = 'ok') => setToast({ text, tone })
@@ -129,6 +149,15 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem('hz_theme', dark ? 'dark' : 'light')
   }, [dark])
+
+  useEffect(() => {
+    const onApi = (e: Event) => {
+      const count = Number((e as CustomEvent<number>).detail ?? 0)
+      setApiBusy(count > 0)
+    }
+    window.addEventListener('hz-api-activity', onApi)
+    return () => window.removeEventListener('hz-api-activity', onApi)
+  }, [])
 
   useEffect(() => {
     if (!toast) return
@@ -181,17 +210,19 @@ export default function App() {
   const loadWorkspace = useCallback(async (preferredSiteId?: string | null) => {
     if (!session) return
     try {
-      const [sitesRes, wtRes, settingsRes, membersRes] = await Promise.all([
+      const [sitesRes, wtRes, settingsRes, membersRes, archivedRes] = await Promise.all([
         apiFetch<{ sites: SiteItem[] }>('/sites'),
         apiFetch<{ work_types: ApiWorkType[] }>('/work-types'),
         apiFetch<{ settings: ApiOrgSettings }>('/org/settings'),
         apiFetch<{ members: ApiMember[]; pending_invites: ApiInvite[] }>('/org/members'),
+        apiFetch<{ workers: ApiWorker[] }>('/workers?status=archived').catch(() => ({ workers: [] })),
       ])
       setSites(sitesRes.sites)
       setWorkTypes(wtRes.work_types)
       setOrgSettings(settingsRes.settings)
       setMembers(membersRes.members)
       setInvites(membersRes.pending_invites)
+      setArchivedWorkers(archivedRes.workers ?? [])
       const nextSite = preferredSiteId && sitesRes.sites.some(s => s.id === preferredSiteId)
         ? preferredSiteId
         : sitesRes.sites[0]?.id ?? null
@@ -360,15 +391,91 @@ export default function App() {
     }
   }
 
+  const loadArchivedWorkers = useCallback(async () => {
+    if (!session) return
+    try {
+      const res = await apiFetch<{ workers: ApiWorker[] }>('/workers?status=archived')
+      setArchivedWorkers(res.workers ?? [])
+    } catch {
+      // keep existing state on transient error
+    }
+  }, [session])
+
+  const openEditWorker = (w: MappedWorker) => {
+    setEditingWorker(w)
+    setEditName(w.name[0])
+    setEditPhone(w.mobile ?? '')
+    setEditCategory(w.category)
+    setEditRate(String(w.rate || ''))
+    setEditRateType(w.rateType)
+    setEditUpi(w.upiId ?? '')
+    setEditNotes(w.notes ?? '')
+    editWorkerDialog.current?.showModal()
+  }
+
+  const saveEditWorker = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!editingWorker || !editName.trim() || !editPhone.trim()) return
+    const parsedRate = Number(editRate)
+    if (!Number.isFinite(parsedRate) || parsedRate < 0) {
+      showToast(en ? 'Enter a valid rate' : 'सही दर (₹) डालें', 'err')
+      return
+    }
+    setSavingEdit(true)
+    try {
+      await apiFetch(`/workers/${editingWorker.apiId}`, {
+        method: 'PATCH',
+        body: {
+          name: editName.trim(),
+          phone: editPhone.trim(),
+          category: editCategory,
+          upi_id: editUpi.trim() || null,
+          notes: editNotes.trim() || null,
+        },
+      })
+      if (parsedRate !== editingWorker.rate || editRateType !== editingWorker.rateType) {
+        await apiFetch(`/workers/${editingWorker.apiId}/rates`, {
+          method: 'POST',
+          body: {
+            effective_from: todayIST(),
+            rate_type: editRateType,
+            amount_paise: rupeesToPaise(parsedRate),
+          },
+        })
+      }
+      editWorkerDialog.current?.close()
+      setEditingWorker(null)
+      showToast(en ? `Updated ${editName.trim()}` : `${editName.trim()} की जानकारी सेव हो गई`)
+      if (activeSiteId) await loadSiteData(activeSiteId, day)
+    } catch (err: any) {
+      showToast(err?.message ?? (en ? 'Could not update worker' : 'जानकारी सेव नहीं हो पाई'), 'err')
+    } finally {
+      setSavingEdit(false)
+    }
+  }
+
   const archiveWorker = async (workerApiId: string, workerName: string) => {
     if (!activeSiteId) return
     if (!window.confirm(en ? `Archive ${workerName}?` : `${workerName} को आर्काइव करें?`)) return
     try {
       await apiFetch(`/workers/${workerApiId}`, { method: 'DELETE' })
       showToast(en ? `${workerName} archived` : `${workerName} आर्काइव हुए`)
-      await loadSiteData(activeSiteId, day)
+      await Promise.all([loadSiteData(activeSiteId, day), loadArchivedWorkers()])
     } catch (err: any) {
       showToast(err?.message ?? 'Could not archive worker', 'err')
+    }
+  }
+
+  const restoreWorker = async (workerApiId: string, workerName: string) => {
+    try {
+      await apiFetch(`/workers/${workerApiId}/restore`, { method: 'POST' })
+      showToast(en ? `${workerName} restored` : `${workerName} वापस सक्रिय हो गए`)
+      await Promise.all([
+        loadArchivedWorkers(),
+        activeSiteId ? loadSiteData(activeSiteId, day) : Promise.resolve(),
+      ])
+    } catch (err: any) {
+      showToast(err?.message ?? (en ? 'Could not restore worker' : 'वापस जोड़ने में दिक्कत आई'), 'err')
     }
   }
 
@@ -376,6 +483,7 @@ export default function App() {
     const val = Number(amount)
     const w = workers[payWorkerIdx]
     if (!w || val <= 0) return
+    setSavingCash(true)
     try {
       await apiFetch('/transactions', {
         method: 'POST',
@@ -397,6 +505,8 @@ export default function App() {
       if (activeSiteId) await loadSiteData(activeSiteId, day)
     } catch (err: any) {
       showToast(err?.message ?? 'Failed to record payment', 'err')
+    } finally {
+      setSavingCash(false)
     }
   }
 
@@ -431,11 +541,8 @@ export default function App() {
 
   if (authLoading) {
     return (
-      <div data-theme={dark ? 'dark' : 'light'} className="grid min-h-screen place-items-center bg-paper text-primary">
-        <div className="text-center">
-          <div className="text-2xl font-extrabold">HazriBook<span className="text-safety">.</span></div>
-          <p className="mt-2 text-sm text-muted">{en ? 'Loading workspace…' : 'लोड हो रहा है…'}</p>
-        </div>
+      <div data-theme={dark ? 'dark' : 'light'}>
+        <BootBlueprintLoader en={en} />
       </div>
     )
   }
@@ -484,6 +591,7 @@ export default function App() {
 
   return (
     <div data-theme={dark ? 'dark' : 'light'} className="min-h-screen bg-paper font-sans text-ink">
+      <TopApiBar active={apiBusy} />
       {/* Desktop Sidebar (Clean 8 Tabs, NO Design Studio Clutter) */}
       <aside className="fixed inset-y-0 left-0 z-20 hidden w-60 flex-col border-r border-line bg-surface lg:flex">
         <div className="flex h-20 items-center gap-3 border-b border-line px-6">
@@ -561,6 +669,15 @@ export default function App() {
         </header>
 
         <main className="mx-auto max-w-[1440px] px-4 pt-4 pb-28 sm:px-8 sm:pt-6 lg:pb-12">
+          <InstallAppBanner
+            en={en}
+            canPrompt={pwa.canPrompt}
+            installed={pwa.installed}
+            isIOS={pwa.isIOS}
+            iosGuide={pwa.iosGuide}
+            onInstall={() => void pwa.triggerInstall()}
+            onCloseIos={pwa.closeIosGuide}
+          />
           {!online && <div className="mb-4"><Offline en={en} /></div>}
 
           {sites.length > 0 && view !== 'more' && (
@@ -623,10 +740,12 @@ export default function App() {
               en={en}
               workers={workers}
               siteName={activeSite?.name ?? ''}
+              loading={dataLoading}
               canAdd={session.permissions.canAddWorker}
               canViewMoney={session.permissions.canViewRatesAndBalances}
               canPay={session.permissions.canRecordMoney}
               onAddWorker={() => { setWorkerFormKey(k => k + 1); workerDialog.current?.showModal() }}
+              onEditWorker={openEditWorker}
               onPay={idx => { setPayWorkerIdx(idx); setAmount(''); setTransaction('payment'); cashDialog.current?.showModal() }}
               onOpenReport={apiId => { setReportWorkerApiId(apiId); switchView('reports') }}
               onArchiveWorker={archiveWorker}
@@ -698,7 +817,10 @@ export default function App() {
               settings={orgSettings}
               members={members}
               invites={invites}
+              archivedWorkers={archivedWorkers}
               canManage={session.permissions.canManageUsersAndSites}
+              canRestore={session.permissions.canSoftDelete}
+              canViewMoney={session.permissions.canViewRatesAndBalances}
               onToggleDark={() => setDark(!dark)}
               onToggleLang={() => setEn(!en)}
               onOpenReports={() => switchView('reports')}
@@ -722,6 +844,11 @@ export default function App() {
                 showToast(en ? `Site "${res.site.name}" added` : `"${res.site.name}" जुड़ गई`)
                 await loadWorkspace(res.site.id)
               }}
+              onRestoreWorker={restoreWorker}
+              onRefreshArchived={loadArchivedWorkers}
+              appInstalled={pwa.installed}
+              canInstallApp={pwa.canPrompt || pwa.isIOS}
+              onInstallApp={() => void pwa.triggerInstall()}
               onLogout={() => void handleLogout()}
             />
           )}
@@ -795,8 +922,10 @@ export default function App() {
             <span className="tabular-nums text-primary">{money(workers[payWorkerIdx].balance + (transaction === 'bonus' ? Number(amount) : -Number(amount)))}</span>
           </div>
         )}
-        <Action onClick={() => void saveCash()} disabled={Number(amount) <= 0 || !workers[payWorkerIdx]}>
-          <Bilingual text={['रकम सेव करें', 'Save amount']} en={en} secondary="text-inherit" />
+        {savingCash && <PaisaCoinLoader en={en} label={['रकम सेव हो रही है…', 'Recording payment…']} />}
+        <Action onClick={() => void saveCash()} disabled={savingCash || Number(amount) <= 0 || !workers[payWorkerIdx]}>
+          {savingCash && <ActionSpinner />}
+          <Bilingual text={savingCash ? ['सेव हो रहा है…', 'Saving…'] : ['रकम सेव करें', 'Save amount']} en={en} secondary="text-inherit" />
         </Action>
       </dialog>
 
@@ -821,6 +950,62 @@ export default function App() {
           </label>
         </div>
         <WorkerForm key={workerFormKey} en={en} onSave={entry => void saveNewWorker(entry)} />
+      </dialog>
+
+      {/* Edit Worker Dialog */}
+      <dialog ref={editWorkerDialog} onClose={() => setEditingWorker(null)} className={`${card} fixed inset-x-0 bottom-0 mx-auto max-h-[calc(100%-1rem)] w-full max-w-md space-y-3 overflow-auto rounded-b-none p-4 text-ink backdrop:bg-[#0b1a2c]/60 sm:inset-y-0 sm:m-auto sm:w-[calc(100%-2rem)] sm:rounded-xl`}>
+        <div className="flex items-start justify-between gap-2">
+          <h2 className="text-[22px] font-semibold text-primary"><Bilingual text={['मज़दूर की जानकारी बदलें', 'Edit worker']} en={en} /></h2>
+          <button className={iconButton} onClick={() => editWorkerDialog.current?.close()} aria-label={t(['बंद करें', 'Close'])}><Icon name="x" /></button>
+        </div>
+        <form onSubmit={e => void saveEditWorker(e)} className="space-y-3">
+          <label className="grid gap-1 text-sm font-semibold">
+            {t(['नाम', 'Name'])}
+            <input className={field} value={editName} onChange={e => setEditName(e.target.value)} required />
+          </label>
+          <label className="grid gap-1 text-sm font-semibold">
+            {t(['मोबाइल नंबर', 'Mobile number'])}
+            <input className={field} type="tel" value={editPhone} onChange={e => setEditPhone(e.target.value)} required />
+          </label>
+          <div className="grid grid-cols-2 gap-2">
+            <label className="grid gap-1 text-sm font-semibold">
+              {t(['श्रेणी', 'Category'])}
+              <select value={editCategory} onChange={e => setEditCategory(e.target.value as ApiWorker['category'])} className="min-h-11 text-sm">
+                <option value="labour">{t(['मज़दूर', 'Labour'])}</option>
+                <option value="skilled">{t(['मिस्त्री', 'Skilled'])}</option>
+                <option value="staff">{t(['स्टाफ़ (मासिक)', 'Staff (Monthly)'])}</option>
+                <option value="piece">{t(['ठेका / पीस-रेट', 'Piece Rate'])}</option>
+                <option value="gang_member">{t(['टोली सदस्य', 'Gang Member'])}</option>
+              </select>
+            </label>
+            <label className="grid gap-1 text-sm font-semibold">
+              {t(['दर प्रकार', 'Rate Type'])}
+              <select value={editRateType} onChange={e => setEditRateType(e.target.value as 'day' | 'month' | 'hour')} className="min-h-11 text-sm">
+                <option value="day">{t(['रोज़ाना (Day)', 'Per Day'])}</option>
+                <option value="month">{t(['मासिक (Month)', 'Per Month'])}</option>
+                <option value="hour">{t(['घंटा (Hour)', 'Per Hour'])}</option>
+              </select>
+            </label>
+          </div>
+          {session.permissions.canViewRatesAndBalances && (
+            <label className="grid gap-1 text-sm font-semibold">
+              {t(['नई दर (₹) — पुरानी हाज़री सुरक्षित रहेगी', 'Rate (₹) — past records stay unchanged'])}
+              <input className={field} type="number" min="0" step="0.01" value={editRate} onChange={e => setEditRate(e.target.value)} required />
+            </label>
+          )}
+          <label className="grid gap-1 text-sm font-semibold">
+            {t(['UPI ID (वैकल्पिक)', 'UPI ID (optional)'])}
+            <input className={field} value={editUpi} onChange={e => setEditUpi(e.target.value)} placeholder="name@upi" />
+          </label>
+          <label className="grid gap-1 text-sm font-semibold">
+            {t(['नोट (वैकल्पिक)', 'Notes (optional)'])}
+            <input className={field} value={editNotes} onChange={e => setEditNotes(e.target.value)} />
+          </label>
+          <Action type="submit" disabled={savingEdit || !editName.trim() || !editPhone.trim()}>
+            {savingEdit && <ActionSpinner />}
+            <Bilingual text={savingEdit ? ['सेव हो रहा है…', 'Saving…'] : ['बदलाव सेव करें', 'Save changes']} en={en} secondary="text-inherit" />
+          </Action>
+        </form>
       </dialog>
     </div>
   )

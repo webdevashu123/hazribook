@@ -5,6 +5,7 @@ import type { Copy } from './hazri-data'
 import { apiFetch } from './lib/api'
 import { monthBoundsOf, paiseToRupees } from './lib/types'
 import type { MappedWorker } from './lib/types'
+import { ReportPrintLoader } from './Loaders'
 
 type PdfType = 'statement' | 'receipt' | 'site' | 'muster'
 
@@ -110,7 +111,7 @@ export default function PdfTemplates({
         </div>
       </div>
 
-      {loading && <p className="text-center text-sm text-muted">{t(['रिपोर्ट तैयार हो रही है…', 'Generating live report…'])}</p>}
+      {loading && <ReportPrintLoader en={en} />}
 
       {/* 1. WORKER STATEMENT */}
       {kind === 'statement' && (

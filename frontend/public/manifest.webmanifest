@@ -1,0 +1,48 @@
+{
+  "name": "HazriBook — हाज़री और हिसाब",
+  "short_name": "HazriBook",
+  "description": "ठेकेदार का अपना डिजिटल रजिस्टर — हाज़री, पेशगी, भुगतान और रिपोर्ट",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "portrait",
+  "lang": "hi",
+  "dir": "ltr",
+  "theme_color": "#1f3a5f",
+  "background_color": "#1f3a5f",
+  "categories": ["business", "productivity", "finance"],
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-maskable.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/favicon.png",
+      "sizes": "64x64",
+      "type": "image/png"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "हाज़री लगाएँ",
+      "short_name": "हाज़री",
+      "url": "/?tab=attendance",
+      "icons": [{ "src": "/icon.svg", "sizes": "any" }]
+    },
+    {
+      "name": "पैसा दर्ज करें",
+      "short_name": "पैसा",
+      "url": "/?tab=payments",
+      "icons": [{ "src": "/icon.svg", "sizes": "any" }]
+    }
+  ]
+}

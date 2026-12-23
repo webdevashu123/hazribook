@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Action, Avatar, Balance, Bilingual, card, copyAt, field, SyncBadge } from './HazriControls'
 import { business, dateCopy, money, roles } from './hazri-data'
 import type { Copy } from './hazri-data'
@@ -10,12 +10,21 @@ import type {
   ApiSettlement,
   ApiSettlementLine,
   ApiTxn,
+  ApiWorker,
   ApiWorkLog,
   ApiWorkType,
   MappedWorker,
   SiteItem,
 } from './lib/types'
-import { paiseToRupees, rupeesToPaise } from './lib/types'
+import { categoryToRoleIndex, initialsOf, paiseToRupees, rupeesToPaise } from './lib/types'
+import {
+  ActionSpinner,
+  ArchiveBoxLoader,
+  PaisaCoinLoader,
+  SettlementLockLoader,
+  WorkBrickLoader,
+  WorkersCardLoader,
+} from './Loaders'
 
 function SearchIcon() {
   return (
@@ -42,6 +51,24 @@ function ChatIcon() {
   )
 }
 
+function EditIcon() {
+  return (
+    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
+    </svg>
+  )
+}
+
+function ArchiveIcon() {
+  return (
+    <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-primary">
+      <rect x="3" y="4" width="18" height="4" rx="1" />
+      <path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M10 12h4" />
+    </svg>
+  )
+}
+
 /* ============================================================================
    1. WORKERS VIEW (Live Search + Filters + Call/WhatsApp + Profile Panel)
    ============================================================================ */
@@ -53,9 +80,11 @@ export function WorkersSection({
   canViewMoney,
   canPay,
   onAddWorker,
+  onEditWorker,
   onPay,
   onOpenReport,
   onArchiveWorker,
+  loading,
 }: {
   en: boolean
   workers: MappedWorker[]
@@ -63,7 +92,9 @@ export function WorkersSection({
   canAdd: boolean
   canViewMoney: boolean
   canPay: boolean
+  loading?: boolean
   onAddWorker: () => void
+  onEditWorker: (worker: MappedWorker) => void
   onPay: (workerId: number) => void
   onOpenReport: (workerApiId: string) => void
   onArchiveWorker: (workerApiId: string, workerName: string) => Promise<void>
@@ -132,7 +163,9 @@ export function WorkersSection({
         </select>
       </div>
 
-      {filtered.length === 0 ? (
+      {loading && workers.length === 0 ? (
+        <WorkersCardLoader en={en} />
+      ) : filtered.length === 0 ? (
         <div className={`${card} p-8 text-center text-muted`}>
           {workers.length === 0
             ? t(['इस साइट पर अभी कोई मज़दूर नहीं है। "+ नया मज़दूर" दबाएँ।', 'No workers on this site yet. Tap "+ Add Worker".'])
@@ -158,6 +191,11 @@ export function WorkersSection({
                     </button>
                     {canViewMoney && <div className="hidden sm:block"><Balance value={w.balance} en={en} /></div>}
                     <div className="flex shrink-0 items-center gap-1.5">
+                      {canAdd && (
+                        <button type="button" onClick={() => onEditWorker(w)} aria-label={`${t(['बदलें', 'Edit'])} ${t(w.name)}`} title={t(['बदलें', 'Edit'])} className="grid size-10 place-items-center rounded-full bg-soft text-primary hover:bg-navy hover:text-white">
+                          <EditIcon />
+                        </button>
+                      )}
                       {w.mobile && <a href={`tel:${w.mobile}`} aria-label={`Call ${t(w.name)}`} className="grid size-10 place-items-center rounded-full bg-[#eaf5e9] text-[#24652a] hover:bg-[#d5ebd5]"><PhoneIcon /></a>}
                       {w.mobile && <a href={`https://wa.me/${w.mobile.replace(/\D/g, '')}`} target="_blank" rel="noreferrer" aria-label={`WhatsApp ${t(w.name)}`} className="grid size-10 place-items-center rounded-full bg-[#e4f6ea] text-[#1b7e3e] hover:bg-[#cdebd6]"><ChatIcon /></a>}
                     </div>
@@ -189,15 +227,21 @@ export function WorkersSection({
                 <div className="flex justify-between"><span className="text-muted">{t(['साइट', 'Site'])}</span><strong>{siteName}</strong></div>
                 <div className="flex justify-between"><span className="text-muted">ID Proof</span><strong>{activeWorker.idLast4 ? `••••${activeWorker.idLast4}` : '—'}</strong></div>
                 {activeWorker.upiId && <div className="flex justify-between"><span className="text-muted">UPI</span><strong>{activeWorker.upiId}</strong></div>}
+                {activeWorker.notes && <div className="flex justify-between gap-3"><span className="text-muted">{t(['नोट', 'Note'])}</span><strong className="text-right">{activeWorker.notes}</strong></div>}
               </div>
               <div className="grid grid-cols-2 gap-2">
                 {canPay && <button type="button" onClick={() => onPay(activeWorker.id)} className="min-h-12 rounded-xl bg-safety font-extrabold text-[#1e1206] hover:bg-[#ffaa52]">+ {t(['पैसा दें', 'Add Paisa'])}</button>}
                 <Action kind="secondary" onClick={() => onOpenReport(activeWorker.apiId)}><HomeIcon name="report" size={18} />PDF</Action>
               </div>
               {canAdd && (
-                <button type="button" onClick={() => void onArchiveWorker(activeWorker.apiId, t(activeWorker.name))} className="min-h-10 w-full rounded-xl border border-line text-xs font-bold text-due hover:bg-[#ffefed]">
-                  {t(['मज़दूर आर्काइव करें', 'Archive worker'])}
-                </button>
+                <div className="grid grid-cols-2 gap-2">
+                  <button type="button" onClick={() => onEditWorker(activeWorker)} className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl border border-navy bg-surface px-3 text-xs font-bold text-primary hover:bg-soft">
+                    <EditIcon /> {t(['बदलें / Edit', 'Edit Details'])}
+                  </button>
+                  <button type="button" onClick={() => void onArchiveWorker(activeWorker.apiId, t(activeWorker.name))} className="min-h-10 rounded-xl border border-line px-3 text-xs font-bold text-due hover:bg-[#ffefed]">
+                    {t(['आर्काइव करें', 'Archive'])}
+                  </button>
+                </div>
               )}
             </aside>
           )}
@@ -302,13 +346,15 @@ export function WorkSection({
             {t(['नोट', 'Note'])}
             <input className={field} value={note} onChange={e => setNote(e.target.value)} placeholder="2nd floor..." />
           </label>
-          <button type="submit" disabled={busy || !workerId || !typeId} className="min-h-12 rounded-xl bg-navy px-5 font-bold text-white hover:bg-[#294c78] disabled:opacity-50">+ {t(['जोड़ें', 'Log'])}</button>
+          <button type="submit" disabled={busy || !workerId || !typeId} className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-navy px-5 font-bold text-white hover:bg-[#294c78] disabled:opacity-50">{busy ? <ActionSpinner /> : '+'}{' '}{t(['जोड़ें', 'Log'])}</button>
         </div>
         <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-muted">
           <input type="checkbox" checked={countsForPay} onChange={e => setCountsForPay(e.target.checked)} className="size-4 accent-navy" />
           <span>{t(['ठेका / पीस-रेट भुगतान में जोड़ें', 'Include in piece-rate earnings'])} ({selectedType ? `${money(paiseToRupees(selectedType.default_rate_paise))}/${selectedType.unit}` : '—'})</span>
         </label>
       </form>
+
+      {busy && <WorkBrickLoader en={en} />}
 
       <div className={`${card} overflow-hidden`}>
         {entries.length === 0 ? (
@@ -353,6 +399,7 @@ export function PaisaSection({
 }) {
   const [filter, setFilter] = useState<'all' | 'advance' | 'payment' | 'deduction' | 'bonus' | 'opening' | 'reversal'>('all')
   const [reversingId, setReversingId] = useState<string | null>(null)
+  const [reverseBusy, setReverseBusy] = useState(false)
   const [reason, setReason] = useState('')
   const t = (c: Copy) => copyAt(en, c)
   const totalDue = workers.reduce((s, w) => s + Math.max(0, w.balance), 0)
@@ -362,9 +409,14 @@ export function PaisaSection({
 
   const submitReverse = async (id: string) => {
     if (!reason.trim()) return
-    await onReverse(id, reason.trim())
-    setReversingId(null)
-    setReason('')
+    setReverseBusy(true)
+    try {
+      await onReverse(id, reason.trim())
+      setReversingId(null)
+      setReason('')
+    } finally {
+      setReverseBusy(false)
+    }
   }
 
   return (
@@ -388,6 +440,8 @@ export function PaisaSection({
         <div className={`${card} p-4`}><div className="text-sm font-semibold text-muted">{t(['कुल लेना है (पेशगी)', 'Advance excess'])}</div><div className="mt-1 text-2xl font-extrabold tabular-nums text-credit">{money(totalAdv)}</div></div>
         <div className={`${card} p-4`}><div className="text-sm font-semibold text-muted">{t(['कुल भुगतान', 'Total Paid'])}</div><div className="mt-1 text-2xl font-extrabold tabular-nums text-primary">{money(totalPaid)}</div></div>
       </div>
+
+      {reverseBusy && <PaisaCoinLoader en={en} label={['एंट्री उलटी जा रही है…', 'Reversing entry…']} />}
 
       <div className="flex flex-wrap gap-1.5">
         {(['all', 'advance', 'payment', 'deduction', 'bonus', 'opening', 'reversal'] as const).map(tp => (
@@ -502,14 +556,17 @@ export function SettlementSection({
       <div className={`${card} flex flex-wrap items-end gap-3 p-4`}>
         <label className="grid gap-1 text-sm font-semibold">{t(['शुरू तारीख', 'From'])}<input type="date" className={field} value={periodStart} onChange={e => setPeriodStart(e.target.value)} /></label>
         <label className="grid gap-1 text-sm font-semibold">{t(['अंत तारीख', 'To'])}<input type="date" className={field} value={periodEnd} onChange={e => setPeriodEnd(e.target.value)} /></label>
-        <button type="button" onClick={() => void loadPreview()} disabled={loading} className="min-h-12 rounded-xl bg-navy px-5 text-sm font-bold text-white hover:bg-[#294c78] disabled:opacity-50">
-          {loading ? '…' : t(['हिसाब देखें', 'Preview'])}
+        <button type="button" onClick={() => void loadPreview()} disabled={loading} className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-navy px-5 text-sm font-bold text-white hover:bg-[#294c78] disabled:opacity-50">
+          {loading && <ActionSpinner />}
+          {loading ? t(['गणना हो रही है…', 'Calculating…']) : t(['हिसाब देखें', 'Preview'])}
         </button>
         <div className="ml-auto text-right">
           <div className="text-xs font-semibold text-muted">{t(['कुल देय', 'Total Payable'])}</div>
           <div className="text-xl font-extrabold tabular-nums text-due">{money(totalPayable)}</div>
         </div>
       </div>
+
+      {loading && <SettlementLockLoader en={en} />}
 
       {confirmOpen && (
         <div className={`${card} flex flex-wrap items-center justify-between gap-3 border-due bg-[#fff7f7] p-4`}>
@@ -571,7 +628,10 @@ export function MoreSection({
   settings,
   members,
   invites,
+  archivedWorkers,
   canManage,
+  canRestore,
+  canViewMoney,
   onToggleDark,
   onToggleLang,
   onOpenReports,
@@ -579,6 +639,11 @@ export function MoreSection({
   onCreateInvite,
   onSaveSettings,
   onCreateSite,
+  onRestoreWorker,
+  onRefreshArchived,
+  appInstalled,
+  canInstallApp,
+  onInstallApp,
   onLogout,
 }: {
   en: boolean
@@ -589,7 +654,10 @@ export function MoreSection({
   settings: ApiOrgSettings | null
   members: ApiMember[]
   invites: ApiInvite[]
+  archivedWorkers: ApiWorker[]
   canManage: boolean
+  canRestore: boolean
+  canViewMoney: boolean
   onToggleDark: () => void
   onToggleLang: () => void
   onOpenReports: () => void
@@ -597,6 +665,11 @@ export function MoreSection({
   onCreateInvite: (role: 'munshi' | 'accountant', siteIds: string[]) => Promise<{ code: string; whatsapp_message: string }>
   onSaveSettings: (patch: Partial<ApiOrgSettings>) => Promise<void>
   onCreateSite: (name: string, address?: string) => Promise<void>
+  onRestoreWorker: (workerApiId: string, workerName: string) => Promise<void>
+  onRefreshArchived: () => Promise<void>
+  appInstalled?: boolean
+  canInstallApp?: boolean
+  onInstallApp?: () => void
   onLogout: () => void
 }) {
   const [inviteRole, setInviteRole] = useState<'munshi' | 'accountant'>('munshi')
@@ -608,7 +681,29 @@ export function MoreSection({
   const [newSiteAddr, setNewSiteAddr] = useState('')
   const [pinOn, setPinOn] = useState(() => Boolean(localStorage.getItem('hz_app_pin')))
   const [saving, setSaving] = useState(false)
+  const [showArchived, setShowArchived] = useState(false)
+  const [archiveLoading, setArchiveLoading] = useState(false)
+  const [archiveQuery, setArchiveQuery] = useState('')
+  const [restoringId, setRestoringId] = useState<string | null>(null)
+  const archiveRef = useRef<HTMLElement>(null)
   const t = (c: Copy) => copyAt(en, c)
+
+  const openArchiveList = async () => {
+    setShowArchived(true)
+    setArchiveLoading(true)
+    try {
+      await onRefreshArchived()
+    } finally {
+      setArchiveLoading(false)
+    }
+    window.setTimeout(() => archiveRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60)
+  }
+
+  const filteredArchived = useMemo(() => {
+    const q = archiveQuery.trim().toLowerCase()
+    if (!q) return archivedWorkers
+    return archivedWorkers.filter(w => w.name.toLowerCase().includes(q) || (w.phone_e164 ?? '').includes(q))
+  }, [archivedWorkers, archiveQuery])
 
   useEffect(() => {
     if (!settings) return
@@ -662,12 +757,91 @@ export function MoreSection({
         </button>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <button type="button" onClick={onOpenReports} className={`${card} flex items-center gap-3 p-4 text-left hover:bg-soft`}><HomeIcon name="report" /><div><strong className="block text-primary">{t(['PDF रिपोर्ट', 'Reports & PDF'])}</strong><span className="text-xs text-muted">A4 & WhatsApp</span></div></button>
         <button type="button" onClick={onOpenSettlement} className={`${card} flex items-center gap-3 p-4 text-left hover:bg-soft`}><HomeIcon name="paisa" /><div><strong className="block text-primary">{t(['हिसाब बंद', 'Settlement'])}</strong><span className="text-xs text-muted">Close & Lock</span></div></button>
+        <button type="button" onClick={() => void openArchiveList()} className={`${card} flex items-center gap-3 p-4 text-left hover:bg-soft`}>
+          <ArchiveIcon />
+          <div className="min-w-0 flex-1">
+            <strong className="flex items-center gap-1.5 text-primary">
+              <span>{t(['आर्काइव सूची', 'Archived List'])}</span>
+              {archivedWorkers.length > 0 && <span className="rounded-full bg-[#fff1df] px-1.5 py-0.5 text-[11px] font-extrabold text-[#805100]">{archivedWorkers.length}</span>}
+            </strong>
+            <span className="text-xs text-muted">{t(['हटाए गए मज़दूर वापस जोड़ें', 'Restore archived workers'])}</span>
+          </div>
+        </button>
         <button type="button" onClick={onToggleLang} className={`${card} flex items-center gap-3 p-4 text-left hover:bg-soft`}><span className="font-extrabold text-primary">HI/EN</span><div><strong className="block text-primary">{t(['भाषा बदलें', 'Switch Language'])}</strong><span className="text-xs text-muted">{en ? 'English → हिंदी' : 'हिंदी → English'}</span></div></button>
         <button type="button" onClick={onToggleDark} className={`${card} flex items-center gap-3 p-4 text-left hover:bg-soft`}><span className="font-extrabold text-primary">{dark ? '☀' : '☾'}</span><div><strong className="block text-primary">{dark ? t(['लाइट मोड', 'Light Mode']) : t(['डार्क मोड', 'Dark Mode'])}</strong><span className="text-xs text-muted">Appearance</span></div></button>
       </div>
+
+      {/* Archived Workers List + Unarchive */}
+      {(showArchived || archivedWorkers.length > 0) && (
+        <section ref={archiveRef} className={`${card} space-y-3 p-5`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ArchiveIcon />
+              <h2 className="text-lg font-bold text-primary">{t(['आर्काइव मज़दूर सूची', 'Archived Workers List'])}</h2>
+              <span className="rounded-full bg-soft px-2.5 py-0.5 text-xs font-bold text-primary">{archivedWorkers.length}</span>
+            </div>
+            <button type="button" onClick={() => setShowArchived(v => !v)} className="min-h-9 rounded-lg border border-line px-3 text-xs font-bold text-primary hover:bg-soft">
+              {showArchived ? t(['छिपाएँ', 'Hide']) : t(['देखें', 'Show'])}
+            </button>
+          </div>
+          {showArchived && (
+            <>
+              {archivedWorkers.length > 3 && (
+                <div className="flex min-h-10 items-center gap-2 rounded-xl border-[1.5px] border-line bg-paper px-3 focus-within:border-navy focus-within:bg-surface">
+                  <SearchIcon />
+                  <input
+                    type="search"
+                    className="h-9 w-full min-w-0 bg-transparent text-sm text-ink placeholder:text-muted focus:outline-none"
+                    value={archiveQuery}
+                    onChange={e => setArchiveQuery(e.target.value)}
+                    placeholder={t(['नाम या मोबाइल से खोजें…', 'Search archived workers…'])}
+                  />
+                </div>
+              )}
+              {archiveLoading ? (
+                <ArchiveBoxLoader en={en} />
+              ) : filteredArchived.length === 0 ? (
+                <p className="rounded-xl bg-paper p-5 text-center text-sm text-muted">
+                  {t(['अभी कोई आर्काइव मज़दूर नहीं है।', 'No archived workers right now.'])}
+                </p>
+              ) : (
+                <ul className="divide-y divide-line">
+                  {filteredArchived.map(w => (
+                    <li key={w.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                      <div className="flex min-w-0 items-center gap-3">
+                        <Avatar initials={initialsOf(w.name)} role={categoryToRoleIndex(w.category)} />
+                        <div className="min-w-0">
+                          <div className="truncate font-bold text-ink">{w.name}</div>
+                          <div className="text-xs text-muted">
+                            {t(roles[categoryToRoleIndex(w.category)])} · {w.phone_e164}
+                            {canViewMoney && w.balance_paise !== null && <> · {money(paiseToRupees(w.balance_paise))}</>}
+                          </div>
+                        </div>
+                      </div>
+                      {canRestore && (
+                        <button
+                          type="button"
+                          disabled={restoringId === w.id}
+                          onClick={async () => {
+                            setRestoringId(w.id)
+                            try { await onRestoreWorker(w.id, w.name) } finally { setRestoringId(null) }
+                          }}
+                          className="min-h-10 rounded-xl bg-[#2e7d32] px-4 text-xs font-bold text-white hover:bg-[#24652a] disabled:opacity-50"
+                        >
+                          {restoringId === w.id ? '…' : t(['वापस जोड़ें (Unarchive)', 'Unarchive'])}
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          )}
+        </section>
+      )}
 
       <div className="grid gap-4 xl:grid-cols-2">
         {/* Team Invite (ZERO SMS OTP) */}
@@ -741,6 +915,38 @@ export function MoreSection({
           <div className="flex items-center justify-between rounded-xl border border-line p-3">
             <div><strong className="text-sm text-primary">{t(['डेटा बैकअप', 'Cloud Backup'])}</strong><div className="text-xs text-muted">{t(['आपका सारा डेटा सुरक्षित रूप से सेव है', 'Your records are safely backed up'])}</div></div>
             <SyncBadge state="synced" en={en} />
+          </div>
+          <div className="flex items-center justify-between rounded-xl border border-line bg-paper p-3">
+            <div>
+              <strong className="text-sm text-primary">{t(['2 साल डेटा नियम', '2-Year Data Retention'])}</strong>
+              <div className="text-xs text-muted">{t(['2 साल से पुरानी हाज़री, काम और पैसे की एंट्री अपने आप साफ़ हो जाती हैं।', 'Attendance, work & payment records older than 2 years auto-delete daily.'])}</div>
+            </div>
+            <span className="shrink-0 rounded-full bg-soft px-2.5 py-1 text-[11px] font-bold text-primary">{t(['2 साल', '2 YRS'])}</span>
+          </div>
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-line p-3">
+            <div className="flex items-center gap-3">
+              <img src="/icon.svg" alt="" className="size-10 shrink-0 rounded-xl" />
+              <div>
+                <strong className="text-sm text-primary">{t(['फ़ोन ऐप (होम स्क्रीन)', 'Install Phone App'])}</strong>
+                <div className="text-xs text-muted">
+                  {appInstalled
+                    ? t(['फ़ोन में इंस्टॉल हो चुका है ✓', 'Installed on this device ✓'])
+                    : t(['बिना ब्राउज़र बार के पूरा ऐप जैसा चलाएँ।', 'Runs full-screen like a native app.'])}
+                </div>
+              </div>
+            </div>
+            {!appInstalled && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (canInstallApp && onInstallApp) onInstallApp()
+                  else window.alert(en ? 'Open Chrome menu (⋮) → "Add to Home screen" / "Install app".' : 'Chrome में ऊपर 3-dot (⋮) → "Install app / Add to Home screen" दबाएँ।')
+                }}
+                className="min-h-10 shrink-0 rounded-xl bg-safety px-3.5 text-xs font-extrabold text-[#1e1206] hover:bg-[#ffaa52]"
+              >
+                {t(['इंस्टॉल करें', 'Install'])}
+              </button>
+            )}
           </div>
         </section>
       </div>

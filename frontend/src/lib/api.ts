@@ -74,6 +74,16 @@ export function clearOutbox() {
 }
 
 let refreshingPromise: Promise<boolean> | null = null
+let activeApiCount = 0
+
+function trackApi(delta: number) {
+  activeApiCount = Math.max(0, activeApiCount + delta)
+  window.dispatchEvent(new CustomEvent('hz-api-activity', { detail: activeApiCount }))
+}
+
+export function getActiveApiCount() {
+  return activeApiCount
+}
 
 async function tryRefreshToken(): Promise<boolean> {
   const refresh = getRefreshToken()
@@ -118,35 +128,40 @@ export async function apiFetch<T = any>(
   if (token && !options.skipAuth) headers.Authorization = `Bearer ${token}`
   if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey
 
-  let res = await fetch(`${BASE_URL}/api/v1${path}`, {
-    method,
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  })
+  trackApi(1)
+  try {
+    let res = await fetch(`${BASE_URL}/api/v1${path}`, {
+      method,
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    })
 
-  if (res.status === 401 && !options.skipAuth && getRefreshToken()) {
-    const ok = await tryRefreshToken()
-    if (ok) {
-      headers.Authorization = `Bearer ${getAccessToken()}`
-      res = await fetch(`${BASE_URL}/api/v1${path}`, {
-        method,
-        headers,
-        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-      })
+    if (res.status === 401 && !options.skipAuth && getRefreshToken()) {
+      const ok = await tryRefreshToken()
+      if (ok) {
+        headers.Authorization = `Bearer ${getAccessToken()}`
+        res = await fetch(`${BASE_URL}/api/v1${path}`, {
+          method,
+          headers,
+          body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+        })
+      }
     }
-  }
 
-  const data = await res.json().catch(() => ({}))
-  if (!res.ok) {
-    const err = data?.error as ApiErrorShape | undefined
-    throw new ApiClientError(
-      res.status,
-      err?.code ?? 'HTTP_ERROR',
-      err?.message ?? `Request failed (${res.status})`,
-      err?.details ?? {},
-    )
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      const err = data?.error as ApiErrorShape | undefined
+      throw new ApiClientError(
+        res.status,
+        err?.code ?? 'HTTP_ERROR',
+        err?.message ?? `Request failed (${res.status})`,
+        err?.details ?? {},
+      )
+    }
+    return data as T
+  } finally {
+    trackApi(-1)
   }
-  return data as T
 }
 
 export async function checkBackendHealth(): Promise<boolean> {

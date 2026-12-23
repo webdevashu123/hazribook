@@ -80,11 +80,16 @@ router.get('/workers', async (req, res, next) => {
 
     const workers = await withOrgTransaction(req.auth!.orgId, async (tx) => {
       const params: unknown[] = [req.auth!.orgId];
-      const where: string[] = ['w.org_id = $1', 'w.deleted_at is null'];
+      const where: string[] = ['w.org_id = $1'];
 
-      if (status !== 'all') {
-        params.push(status);
-        where.push(`w.status = $${params.length}`);
+      if (status === 'archived') {
+        where.push(`w.status = 'archived'`);
+      } else {
+        where.push('w.deleted_at is null');
+        if (status !== 'all') {
+          params.push(status);
+          where.push(`w.status = $${params.length}`);
+        }
       }
       if (category) {
         params.push(category);
@@ -336,6 +341,21 @@ router.patch(
           [req.params.id, req.auth!.orgId]
         );
         if (!cur.rows[0]) throw AppError.notFound('WORKER_NOT_FOUND', 'Worker not found');
+
+        if (phoneE164 && phoneE164 !== cur.rows[0].phone_e164) {
+          const dup = await tx.query<{ id: string; name: string }>(
+            `select id, name from workers
+             where org_id = $1 and phone_e164 = $2 and id <> $3 and deleted_at is null`,
+            [req.auth!.orgId, phoneE164, req.params.id]
+          );
+          if (dup.rows.length > 0) {
+            throw AppError.conflict(
+              'DUPLICATE_WORKER_PHONE',
+              `A worker named "${dup.rows[0].name}" already uses ${phoneE164}.`,
+              { existing_worker_id: dup.rows[0].id }
+            );
+          }
+        }
 
         const r = await tx.query(
           `update workers

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { Action, Bilingual, copyAt, field } from './HazriControls'
+import { ActionSpinner } from './Loaders'
 import type { Copy } from './hazri-data'
 import { apiFetch, setTokens } from './lib/api'
 
@@ -304,9 +305,12 @@ export default function AuthGate({
             )}
 
             <Action type="submit" disabled={busy}>
-              {busy
-                ? t(['कृपया प्रतीक्षा करें…', 'Please wait…'])
-                : mode === 'login'
+              {busy ? (
+                <span className="inline-flex items-center gap-2">
+                  <ActionSpinner />
+                  {t(['कृपया प्रतीक्षा करें…', 'Please wait…'])}
+                </span>
+              ) : mode === 'login'
                 ? t(['लॉगिन करें', 'Sign In'])
                 : mode === 'register'
                 ? t(['खाता बनाएँ', 'Create Account'])

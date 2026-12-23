@@ -59,7 +59,10 @@ async function getHandler() {
       const { initDb } = await import('./dist/db/client.js');
       // @ts-ignore - compiled into dist before bundling
       const { createApp } = await import('./dist/app.js');
-      await initDb();
+      // @ts-ignore - compiled into dist before bundling
+      const { maybeRunDailyRetention } = await import('./dist/db/retention.js');
+      const db = await initDb();
+      void maybeRunDailyRetention(db);
       return createApp();
     })();
   }
