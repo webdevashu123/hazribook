@@ -80,6 +80,10 @@ const pushTokenSchema = z.object({
   app_version: z.string().trim().max(32).optional(),
 });
 
+const appPinSchema = z.object({
+  pin: z.string().trim().regex(/^\d{4}$/, 'm-PIN must be exactly 4 digits'),
+});
+
 async function seedDefaultWorkTypes(tx: DbExecutor, orgId: string, userId: string) {
   const defaults = [
     { name: 'Plaster', name_hi: 'प्लास्टर', unit: 'sq ft', rate: 2200 },
@@ -667,8 +671,9 @@ router.get('/me', requireAuth, async (req, res, next) => {
       email: string | null;
       phone_e164: string | null;
       preferred_language: string;
+      app_pin_hash: string | null;
     }>(
-      `select id, name, email, phone_e164, preferred_language
+      `select id, name, email, phone_e164, preferred_language, app_pin_hash
        from users where id = $1 and deleted_at is null`,
       [req.auth!.userId]
     );
@@ -685,8 +690,21 @@ router.get('/me', requireAuth, async (req, res, next) => {
       [req.auth!.userId]
     );
 
+    const row = userRes.rows[0];
+    const hasAppPin = Boolean(row?.app_pin_hash);
+    const user = row
+      ? {
+          id: row.id,
+          name: row.name,
+          email: row.email,
+          phone_e164: row.phone_e164,
+          preferred_language: row.preferred_language,
+        }
+      : undefined;
+
     res.json({
-      user: userRes.rows[0],
+      user,
+      has_app_pin: hasAppPin,
       current_org_id: req.auth!.orgId,
       role: req.auth!.role,
       permissions: req.auth!.permissions,
@@ -697,6 +715,59 @@ router.get('/me', requireAuth, async (req, res, next) => {
         permissions: getPermissions(o.role, o.munshi_can_view_rates),
       })),
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** PUT /api/v1/me/pin — set or update server-synced 4-digit m-PIN (scrypt hashed) */
+router.put('/me/pin', requireAuth, validateBody(appPinSchema), async (req, res, next) => {
+  try {
+    const { pin } = req.body as z.infer<typeof appPinSchema>;
+    const pinHash = hashPassword(pin);
+    const db = getDb();
+    await db.query(
+      `update users set app_pin_hash = $1, updated_at = now() where id = $2 and deleted_at is null`,
+      [pinHash, req.auth!.userId]
+    );
+    res.json({ ok: true, has_app_pin: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** POST /api/v1/me/pin/verify — verify 4-digit m-PIN against server hash */
+router.post('/me/pin/verify', requireAuth, authRateLimit, validateBody(appPinSchema), async (req, res, next) => {
+  try {
+    const { pin } = req.body as z.infer<typeof appPinSchema>;
+    const db = getDb();
+    const userRes = await db.query<{ app_pin_hash: string | null }>(
+      `select app_pin_hash from users where id = $1 and deleted_at is null`,
+      [req.auth!.userId]
+    );
+    const hash = userRes.rows[0]?.app_pin_hash;
+    if (!hash) {
+      res.json({ ok: true, has_app_pin: false });
+      return;
+    }
+    if (!verifyPassword(pin, hash)) {
+      throw AppError.unauthorized('INVALID_PIN', 'Wrong m-PIN');
+    }
+    res.json({ ok: true, has_app_pin: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** DELETE /api/v1/me/pin — disable server-synced 4-digit m-PIN */
+router.delete('/me/pin', requireAuth, async (req, res, next) => {
+  try {
+    const db = getDb();
+    await db.query(
+      `update users set app_pin_hash = null, updated_at = now() where id = $1 and deleted_at is null`,
+      [req.auth!.userId]
+    );
+    res.json({ ok: true, has_app_pin: false });
   } catch (err) {
     next(err);
   }

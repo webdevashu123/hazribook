@@ -846,6 +846,9 @@ var require_routes = __commonJS({
       push_token: zod_1.z.string().trim().min(10).max(512),
       app_version: zod_1.z.string().trim().max(32).optional()
     });
+    var appPinSchema = zod_1.z.object({
+      pin: zod_1.z.string().trim().regex(/^\d{4}$/, "m-PIN must be exactly 4 digits")
+    });
     async function seedDefaultWorkTypes(tx, orgId, userId) {
       const defaults = [
         { name: "Plaster", name_hi: "\u092A\u094D\u0932\u093E\u0938\u094D\u091F\u0930", unit: "sq ft", rate: 2200 },
@@ -1198,14 +1201,24 @@ var require_routes = __commonJS({
     router.get("/me", auth_1.requireAuth, async (req, res, next) => {
       try {
         const db = (0, client_1.getDb)();
-        const userRes = await db.query(`select id, name, email, phone_e164, preferred_language
+        const userRes = await db.query(`select id, name, email, phone_e164, preferred_language, app_pin_hash
        from users where id = $1 and deleted_at is null`, [req.auth.userId]);
         const orgsRes = await db.query(`select m.org_id, o.name as org_name, m.role, o.munshi_can_view_rates
        from memberships m
        join organizations o on o.id = m.org_id
        where m.user_id = $1 and m.status = 'active' and m.deleted_at is null and o.deleted_at is null`, [req.auth.userId]);
+        const row = userRes.rows[0];
+        const hasAppPin = Boolean(row?.app_pin_hash);
+        const user = row ? {
+          id: row.id,
+          name: row.name,
+          email: row.email,
+          phone_e164: row.phone_e164,
+          preferred_language: row.preferred_language
+        } : void 0;
         res.json({
-          user: userRes.rows[0],
+          user,
+          has_app_pin: hasAppPin,
           current_org_id: req.auth.orgId,
           role: req.auth.role,
           permissions: req.auth.permissions,
@@ -1216,6 +1229,44 @@ var require_routes = __commonJS({
             permissions: (0, rbac_1.getPermissions)(o.role, o.munshi_can_view_rates)
           }))
         });
+      } catch (err) {
+        next(err);
+      }
+    });
+    router.put("/me/pin", auth_1.requireAuth, (0, validate_1.validateBody)(appPinSchema), async (req, res, next) => {
+      try {
+        const { pin } = req.body;
+        const pinHash = (0, crypto_1.hashPassword)(pin);
+        const db = (0, client_1.getDb)();
+        await db.query(`update users set app_pin_hash = $1, updated_at = now() where id = $2 and deleted_at is null`, [pinHash, req.auth.userId]);
+        res.json({ ok: true, has_app_pin: true });
+      } catch (err) {
+        next(err);
+      }
+    });
+    router.post("/me/pin/verify", auth_1.requireAuth, authRateLimit, (0, validate_1.validateBody)(appPinSchema), async (req, res, next) => {
+      try {
+        const { pin } = req.body;
+        const db = (0, client_1.getDb)();
+        const userRes = await db.query(`select app_pin_hash from users where id = $1 and deleted_at is null`, [req.auth.userId]);
+        const hash = userRes.rows[0]?.app_pin_hash;
+        if (!hash) {
+          res.json({ ok: true, has_app_pin: false });
+          return;
+        }
+        if (!(0, crypto_1.verifyPassword)(pin, hash)) {
+          throw errors_1.AppError.unauthorized("INVALID_PIN", "Wrong m-PIN");
+        }
+        res.json({ ok: true, has_app_pin: true });
+      } catch (err) {
+        next(err);
+      }
+    });
+    router.delete("/me/pin", auth_1.requireAuth, async (req, res, next) => {
+      try {
+        const db = (0, client_1.getDb)();
+        await db.query(`update users set app_pin_hash = null, updated_at = now() where id = $1 and deleted_at is null`, [req.auth.userId]);
+        res.json({ ok: true, has_app_pin: false });
       } catch (err) {
         next(err);
       }

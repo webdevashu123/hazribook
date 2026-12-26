@@ -664,6 +664,9 @@ export function MoreSection({
   onCreateSite,
   onRestoreWorker,
   onRefreshArchived,
+  hasAppPin,
+  onSetAppPin,
+  onClearAppPin,
   appInstalled,
   canInstallApp,
   onInstallApp,
@@ -690,6 +693,9 @@ export function MoreSection({
   onCreateSite: (name: string, address?: string) => Promise<void>
   onRestoreWorker: (workerApiId: string, workerName: string) => Promise<void>
   onRefreshArchived: () => Promise<void>
+  hasAppPin: boolean
+  onSetAppPin: (pin: string) => Promise<void>
+  onClearAppPin: () => Promise<void>
   appInstalled?: boolean
   canInstallApp?: boolean
   onInstallApp?: () => void
@@ -702,7 +708,7 @@ export function MoreSection({
   const [backdate, setBackdate] = useState(String(settings?.munshi_backdate_days ?? 2))
   const [newSiteName, setNewSiteName] = useState('')
   const [newSiteAddr, setNewSiteAddr] = useState('')
-  const [pinOn, setPinOn] = useState(() => Boolean(localStorage.getItem('hz_app_pin')))
+  const [pinBusy, setPinBusy] = useState(false)
   const [saving, setSaving] = useState(false)
   const [showArchived, setShowArchived] = useState(false)
   const [archiveLoading, setArchiveLoading] = useState(false)
@@ -928,12 +934,51 @@ export function MoreSection({
               <button type="submit" className="min-h-12 rounded-xl bg-safety px-4 text-sm font-extrabold text-[#1e1206]">+ Site</button>
             </form>
           )}
-          <div className="flex items-center justify-between rounded-xl border border-line p-3">
-            <div><strong className="text-sm text-primary">{t(['4-अंक ऐप लॉक PIN', '4-digit App Lock PIN'])}</strong><div className="text-xs text-muted">{t(['इस फ़ोन / कंप्यूटर के लिए सुरक्षा लॉक', 'Extra lock for this device'])}</div></div>
-            <button type="button" onClick={() => {
-              if (pinOn) { localStorage.removeItem('hz_app_pin'); setPinOn(false) }
-              else { const p = window.prompt(en ? 'Enter 4-digit PIN:' : '4 अंकों का PIN डालें:') ?? ''; if (/^\d{4}$/.test(p)) { localStorage.setItem('hz_app_pin', p); setPinOn(true) } }
-            }} className={`min-h-10 rounded-full px-4 text-xs font-bold ${pinOn ? 'bg-[#eaf5e9] text-credit' : 'bg-soft text-muted'}`}>{pinOn ? 'ON' : 'OFF'}</button>
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line p-3">
+            <div>
+              <strong className="text-sm text-primary">{t(['4-अंक m-PIN (क्लाउड सिंक)', '4-digit m-PIN (Cloud Synced)'])}</strong>
+              <div className="text-xs text-muted">{t(['आपके सभी फ़ोन / कंप्यूटर पर एक ही PIN काम करेगा', 'Same m-PIN syncs across all your devices'])}</div>
+            </div>
+            <div className="flex items-center gap-2">
+              {hasAppPin && (
+                <button
+                  type="button"
+                  disabled={pinBusy}
+                  onClick={async () => {
+                    const p = (window.prompt(en ? 'Enter new 4-digit m-PIN:' : 'नया 4 अंकों का m-PIN डालें:') ?? '').trim()
+                    if (!p) return
+                    if (!/^\d{4}$/.test(p)) { window.alert(en ? 'Please enter exactly 4 digits.' : 'कृपया ठीक 4 अंक डालें।'); return }
+                    setPinBusy(true)
+                    try { await onSetAppPin(p) } finally { setPinBusy(false) }
+                  }}
+                  className="min-h-10 rounded-full border border-line px-3 text-xs font-bold text-primary hover:bg-soft disabled:opacity-50"
+                >
+                  {t(['बदलें', 'Change'])}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={pinBusy}
+                onClick={async () => {
+                  setPinBusy(true)
+                  try {
+                    if (hasAppPin) {
+                      await onClearAppPin()
+                    } else {
+                      const p = (window.prompt(en ? 'Enter 4-digit m-PIN:' : '4 अंकों का m-PIN डालें:') ?? '').trim()
+                      if (!p) return
+                      if (!/^\d{4}$/.test(p)) { window.alert(en ? 'Please enter exactly 4 digits.' : 'कृपया ठीक 4 अंक डालें।'); return }
+                      await onSetAppPin(p)
+                    }
+                  } finally {
+                    setPinBusy(false)
+                  }
+                }}
+                className={`min-h-10 rounded-full px-4 text-xs font-bold disabled:opacity-50 ${hasAppPin ? 'bg-[#eaf5e9] text-credit' : 'bg-soft text-muted'}`}
+              >
+                {pinBusy ? '…' : hasAppPin ? 'ON' : 'OFF'}
+              </button>
+            </div>
           </div>
           <div className="flex items-center justify-between rounded-xl border border-line p-3">
             <div><strong className="text-sm text-primary">{t(['डेटा बैकअप', 'Cloud Backup'])}</strong><div className="text-xs text-muted">{t(['आपका सारा डेटा सुरक्षित रूप से सेव है', 'Your records are safely backed up'])}</div></div>

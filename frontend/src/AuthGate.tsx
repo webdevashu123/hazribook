@@ -25,6 +25,7 @@ export interface SessionInfo {
   orgName: string
   role: 'owner' | 'munshi' | 'accountant'
   permissions: RolePermissions
+  hasAppPin?: boolean
 }
 
 type Mode = 'login' | 'register' | 'invite'
@@ -64,6 +65,7 @@ export default function AuthGate({
       orgName: currentOrg?.name ?? 'HazriBook',
       role: me.role,
       permissions: me.permissions,
+      hasAppPin: Boolean(me.has_app_pin),
     })
   }
 

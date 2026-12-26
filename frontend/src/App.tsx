@@ -77,9 +77,10 @@ export default function App() {
   const [dark, setDark] = useState(() => localStorage.getItem('hz_theme') === 'dark')
   const [session, setSession] = useState<SessionInfo | null>(null)
   const [authLoading, setAuthLoading] = useState(true)
-  const [pinLocked, setPinLocked] = useState(() => Boolean(localStorage.getItem('hz_app_pin')))
+  const [pinLocked, setPinLocked] = useState(false)
   const [pinInput, setPinInput] = useState('')
-  const [pinError, setPinError] = useState(false)
+  const [pinError, setPinError] = useState('')
+  const [pinChecking, setPinChecking] = useState(false)
 
   const [view, setView] = useState<View>(() => {
     const tab = new URLSearchParams(window.location.search).get('tab')
@@ -191,13 +192,17 @@ export default function App() {
       try {
         const me = await apiFetch<any>('/me')
         const currentOrg = me.organizations?.find((o: any) => o.id === me.current_org_id)
+        const hasPin = Boolean(me.has_app_pin)
+        const hasLegacyLocalPin = Boolean(localStorage.getItem('hz_app_pin'))
         setSession({
           user: me.user,
           orgId: me.current_org_id,
           orgName: currentOrg?.name ?? 'HazriBook',
           role: me.role,
           permissions: me.permissions,
+          hasAppPin: hasPin,
         })
+        if (hasPin || hasLegacyLocalPin) setPinLocked(true)
       } catch {
         clearTokens()
         setSession(null)
@@ -546,6 +551,9 @@ export default function App() {
   const handleLogout = async () => {
     try { await apiFetch('/auth/logout', { method: 'POST' }) } catch {}
     clearTokens()
+    setPinLocked(false)
+    setPinInput('')
+    setPinError('')
     setSession(null)
     setSites([])
     setActiveSiteId(null)
@@ -575,28 +583,77 @@ export default function App() {
   }
 
   if (pinLocked) {
-    const storedPin = localStorage.getItem('hz_app_pin')
+    const legacyLocalPin = localStorage.getItem('hz_app_pin')
+    const unlockApp = async () => {
+      if (!/^\d{4}$/.test(pinInput)) {
+        setPinError(t(['4 अंकों का PIN डालें', 'Enter a 4-digit m-PIN']))
+        return
+      }
+      setPinError('')
+      setPinChecking(true)
+      try {
+        if (session.hasAppPin) {
+          await apiFetch('/me/pin/verify', { method: 'POST', body: { pin: pinInput } })
+          setPinLocked(false)
+          setPinInput('')
+        } else if (pinInput === legacyLocalPin) {
+          setPinLocked(false)
+          setPinInput('')
+        } else {
+          setPinError(t(['गलत m-PIN', 'Wrong m-PIN']))
+        }
+      } catch (err: any) {
+        if (err?.status === 401) {
+          setPinError(t(['गलत m-PIN', 'Wrong m-PIN']))
+        } else if (err?.status === 429) {
+          setPinError(t(['बहुत ज़्यादा कोशिशें — 1 मिनट बाद कोशिश करें', 'Too many tries — wait 1 minute']))
+        } else {
+          setPinError(err?.message ?? t(['जाँच नहीं हो पाई', 'Could not verify m-PIN']))
+        }
+      } finally {
+        setPinChecking(false)
+      }
+    }
     return (
       <div data-theme={dark ? 'dark' : 'light'} className="grid min-h-screen place-items-center bg-navy p-4 text-white">
-        <div className="w-full max-w-xs space-y-4 rounded-2xl bg-surface p-6 text-center text-ink shadow-card">
-          <h1 className="text-xl font-extrabold text-primary">{t(['ऐप लॉक PIN डालें', 'Enter 4-digit PIN'])}</h1>
+        <form
+          onSubmit={e => { e.preventDefault(); void unlockApp() }}
+          className="w-full max-w-xs space-y-4 rounded-2xl bg-surface p-6 text-center text-ink shadow-card"
+        >
+          <h1 className="text-xl font-extrabold text-primary">{t(['4-अंक m-PIN डालें', 'Enter 4-digit m-PIN'])}</h1>
+          <p className="text-xs text-muted">{session.user.name} · {session.orgName}</p>
           <input
             type="password"
             inputMode="numeric"
             maxLength={4}
+            autoFocus
             value={pinInput}
-            onChange={e => { setPinInput(e.target.value); setPinError(false) }}
+            onChange={e => { setPinInput(e.target.value.replace(/\D/g, '')); setPinError('') }}
             className={`${field} text-center text-2xl tracking-[0.5em] font-extrabold`}
           />
-          {pinError && <p className="text-sm font-semibold text-due">{t(['गलत PIN', 'Wrong PIN'])}</p>}
-          <Action onClick={() => {
-            if (pinInput === storedPin) { setPinLocked(false); setPinInput('') }
-            else setPinError(true)
-          }}>{t(['खोलें', 'Unlock'])}</Action>
-          <button type="button" onClick={() => { localStorage.removeItem('hz_app_pin'); setPinLocked(false) }} className="text-xs font-semibold text-muted underline">
-            {t(['PIN हटाएँ', 'Reset device PIN'])}
+          {pinError && <p role="alert" className="text-sm font-semibold text-due">{pinError}</p>}
+          <Action type="submit" disabled={pinChecking || pinInput.length !== 4}>
+            {pinChecking && <ActionSpinner />}
+            {t(pinChecking ? ['जाँच हो रही है…', 'Checking…'] : ['खोलें', 'Unlock'])}
+          </Action>
+          <button
+            type="button"
+            onClick={() => {
+              if (!session.hasAppPin) {
+                localStorage.removeItem('hz_app_pin')
+                setPinLocked(false)
+                setPinInput('')
+              } else {
+                void handleLogout()
+              }
+            }}
+            className="text-xs font-semibold text-muted underline"
+          >
+            {session.hasAppPin
+              ? t(['PIN भूल गए? लॉग आउट करें', 'Forgot m-PIN? Sign out'])
+              : t(['PIN हटाएँ', 'Reset device PIN'])}
           </button>
-        </div>
+        </form>
       </div>
     )
   }
@@ -865,6 +922,19 @@ export default function App() {
               }}
               onRestoreWorker={restoreWorker}
               onRefreshArchived={loadArchivedWorkers}
+              hasAppPin={Boolean(session.hasAppPin)}
+              onSetAppPin={async pin => {
+                await apiFetch('/me/pin', { method: 'PUT', body: { pin } })
+                localStorage.removeItem('hz_app_pin')
+                setSession(prev => prev ? { ...prev, hasAppPin: true } : prev)
+                showToast(en ? 'm-PIN saved & synced across devices' : 'm-PIN सेव और सभी डिवाइस पर सिंक हो गया')
+              }}
+              onClearAppPin={async () => {
+                await apiFetch('/me/pin', { method: 'DELETE' })
+                localStorage.removeItem('hz_app_pin')
+                setSession(prev => prev ? { ...prev, hasAppPin: false } : prev)
+                showToast(en ? 'm-PIN turned off' : 'm-PIN बंद हो गया')
+              }}
               appInstalled={pwa.installed}
               canInstallApp={pwa.canPrompt || pwa.isIOS}
               onInstallApp={() => void pwa.triggerInstall()}
