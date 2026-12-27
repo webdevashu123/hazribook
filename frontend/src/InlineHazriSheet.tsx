@@ -302,9 +302,9 @@ export default function InlineHazriSheet({
         <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_280px]">
           <div className="space-y-2.5">
             {/* HZ-1 / HZ-8: COMPACT STICKY TOP (~96px on mobile so >= 3 worker rows visible above the fold!) */}
-            <div className="sticky top-0 z-10 -mx-3 border-b border-line bg-paper/95 px-3 py-2 backdrop-blur sm:mx-0 sm:rounded-xl sm:border sm:bg-surface sm:px-3 sm:py-2.5 sm:shadow-card">
-              <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
-                <div className="min-w-0 flex-1">
+            <div className="sticky top-0 z-10 -mx-3 overflow-hidden border-b border-line bg-paper/95 px-3 py-2 backdrop-blur sm:mx-0 sm:rounded-xl sm:border sm:bg-surface sm:px-3 sm:py-2.5 sm:shadow-card">
+              <div className="flex w-full min-w-0 items-center gap-1.5 sm:gap-2">
+                <div className="min-w-0 flex-1 overflow-hidden">
                   <DateStrip day={day} maxDate={todayIST()} onChange={d => { setDraft({}); setSavedCard(null); onDay(d) }} en={en} />
                 </div>
                 <button
@@ -312,7 +312,7 @@ export default function InlineHazriSheet({
                   aria-label={t(['खोजें', 'Search'])}
                   aria-expanded={searchOpen}
                   onClick={() => setSearchOpen(v => !v)}
-                  className={`grid size-11 shrink-0 place-items-center rounded-xl border ${searchOpen || query ? 'border-navy bg-navy text-white' : 'border-line bg-surface text-primary hover:bg-soft'}`}
+                  className={`grid size-10 shrink-0 place-items-center rounded-xl border sm:size-11 ${searchOpen || query ? 'border-navy bg-navy text-white' : 'border-line bg-surface text-primary hover:bg-soft'}`}
                 >
                   <SearchGlyph />
                 </button>

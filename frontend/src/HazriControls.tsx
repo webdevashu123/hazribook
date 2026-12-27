@@ -58,12 +58,12 @@ export function HazriChips({ value, onChange, en }: { value: number | null; onCh
 export function DateStrip({ day, onChange, en, maxDate }: { day: string; onChange: (date: string) => void; en: boolean; maxDate?: string }) {
   const nextDay = moveDay(day, 1)
   const nextDisabled = Boolean(maxDate && nextDay > maxDate)
-  return <div className="flex w-full min-w-0 items-center gap-0.5 rounded-xl border border-line bg-surface p-0.5 sm:w-auto sm:max-w-sm sm:gap-1 sm:p-1">
-    <button type="button" className={`${iconButton} !size-10 shrink-0 sm:!size-11`} onClick={() => onChange(moveDay(day, -1))} aria-label={copyAt(en, ['पिछला दिन', 'Previous day'])}><span aria-hidden="true" className="text-2xl">‹</span></button>
-    <time dateTime={day} className="min-w-0 flex-1 truncate px-1 text-center text-xs font-semibold text-primary sm:text-sm">{copyAt(en, dateCopy(day))}</time>
-    <button type="button" disabled={nextDisabled} className={`${iconButton} !size-10 shrink-0 disabled:cursor-not-allowed disabled:opacity-35 sm:!size-11`} onClick={() => !nextDisabled && onChange(nextDay)} aria-label={copyAt(en, ['अगला दिन', 'Next day'])}><span aria-hidden="true" className="text-2xl">›</span></button>
-    <div className="relative grid size-10 shrink-0 place-items-center text-primary sm:size-11">
-      <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4m8-4v4M3 10h18"/></svg>
+  return <div className="flex w-full min-w-0 items-center gap-0.5 overflow-hidden rounded-xl border border-line bg-surface p-0.5 sm:w-auto sm:max-w-sm sm:gap-1 sm:p-1">
+    <button type="button" className={`${iconButton} !size-9 !min-w-9 shrink-0 sm:!size-11 sm:!min-w-11`} onClick={() => onChange(moveDay(day, -1))} aria-label={copyAt(en, ['पिछला दिन', 'Previous day'])}><span aria-hidden="true" className="text-xl sm:text-2xl">‹</span></button>
+    <time dateTime={day} className="min-w-0 flex-1 truncate px-0.5 text-center text-xs font-semibold text-primary sm:px-1 sm:text-sm">{copyAt(en, dateCopy(day))}</time>
+    <button type="button" disabled={nextDisabled} className={`${iconButton} !size-9 !min-w-9 shrink-0 disabled:cursor-not-allowed disabled:opacity-35 sm:!size-11 sm:!min-w-11`} onClick={() => !nextDisabled && onChange(nextDay)} aria-label={copyAt(en, ['अगला दिन', 'Next day'])}><span aria-hidden="true" className="text-xl sm:text-2xl">›</span></button>
+    <div className="relative grid size-9 shrink-0 place-items-center text-primary sm:size-11">
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4m8-4v4M3 10h18"/></svg>
       <input type="date" aria-label={copyAt(en, ['तारीख चुनें', 'Choose date'])} value={day} min="1900-01-01" max={maxDate ?? '2099-12-31'} onChange={event => { if (event.target.value && event.target.validity.valid && (!maxDate || event.target.value <= maxDate)) onChange(event.target.value) }} className="absolute inset-0 size-full cursor-pointer rounded-xl text-transparent [&::-webkit-calendar-picker-indicator]:absolute [&::-webkit-calendar-picker-indicator]:inset-0 [&::-webkit-calendar-picker-indicator]:size-full [&::-webkit-calendar-picker-indicator]:cursor-pointer [&::-webkit-calendar-picker-indicator]:opacity-0"/>
     </div>
   </div>
