@@ -1,11 +1,10 @@
-const CACHE_NAME = 'hazribook-shell-v1';
+const CACHE_NAME = 'hazribook-shell-v2';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
   '/manifest.webmanifest',
   '/icon.svg',
   '/icon-maskable.svg',
-  '/favicon.png',
 ];
 
 self.addEventListener('install', (event) => {
