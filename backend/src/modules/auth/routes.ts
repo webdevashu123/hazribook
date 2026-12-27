@@ -84,6 +84,10 @@ const appPinSchema = z.object({
   pin: z.string().trim().regex(/^\d{4}$/, 'm-PIN must be exactly 4 digits'),
 });
 
+const preferencesSchema = z.object({
+  lang: z.enum(['hi', 'en', 'hinglish']).optional(),
+});
+
 async function seedDefaultWorkTypes(tx: DbExecutor, orgId: string, userId: string) {
   const defaults = [
     { name: 'Plaster', name_hi: 'प्लास्टर', unit: 'sq ft', rate: 2200 },
@@ -768,6 +772,23 @@ router.delete('/me/pin', requireAuth, async (req, res, next) => {
       [req.auth!.userId]
     );
     res.json({ ok: true, has_app_pin: false });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** PATCH /api/v1/me/preferences (B12: language persisted server-side) */
+router.patch('/me/preferences', requireAuth, validateBody(preferencesSchema), async (req, res, next) => {
+  try {
+    const { lang } = req.body as z.infer<typeof preferencesSchema>;
+    const db = getDb();
+    if (lang) {
+      await db.query(
+        `update users set preferred_language = $1, updated_at = now() where id = $2 and deleted_at is null`,
+        [lang, req.auth!.userId]
+      );
+    }
+    res.json({ ok: true, lang: lang ?? null });
   } catch (err) {
     next(err);
   }

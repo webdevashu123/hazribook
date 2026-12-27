@@ -38,6 +38,105 @@ const receiptSchema = z.object({
   transaction_id: z.string().uuid(),
 });
 
+/** GET /api/v1/sites/:id/overview?date=YYYY-MM-DD (B2: single-call Home overview) */
+router.get('/sites/:id/overview', async (req, res, next) => {
+  try {
+    const siteId = req.params.id;
+    const dateStr = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)
+      ? req.query.date
+      : todayIST();
+    const monthStart = `${dateStr.slice(0, 7)}-01`;
+    const canSeeMoney = req.auth!.permissions.canViewRatesAndBalances;
+
+    const overview = await withOrgTransaction(req.auth!.orgId, async (tx) => {
+      const siteCheck = await tx.query<{ id: string; name: string }>(
+        `select id, name from sites where id = $1 and org_id = $2 and deleted_at is null`,
+        [siteId, req.auth!.orgId]
+      );
+      if (!siteCheck.rows[0]) throw AppError.notFound('SITE_NOT_FOUND', 'Site not found');
+
+      const totalWorkersRes = await tx.query<{ c: number }>(
+        `select count(*)::int as c from workers w
+         where w.org_id = $1 and w.status = 'active' and w.deleted_at is null
+           and exists (select 1 from worker_sites ws where ws.worker_id = w.id and ws.site_id = $2 and ws.deleted_at is null)`,
+        [req.auth!.orgId, siteId]
+      );
+      const totalWorkers = Number(totalWorkersRes.rows[0]?.c ?? 0);
+
+      const attRes = await tx.query<{ present: number; absent: number; marked: number; units: string; cost: string }>(
+        `select
+           count(*) filter (where units > 0)::int as present,
+           count(*) filter (where units = 0)::int as absent,
+           count(*)::int as marked,
+           coalesce(sum(units), 0) as units,
+           coalesce(sum(earned_paise), 0)::bigint as cost
+         from attendance
+         where org_id = $1 and site_id = $2 and work_date = $3::date and deleted_at is null`,
+        [req.auth!.orgId, siteId, dateStr]
+      );
+
+      const balRes = await tx.query<{ due_total: string; due_count: number; adv_total: string }>(
+        `select
+           coalesce(sum(case when wb.balance_paise > 0 then wb.balance_paise else 0 end), 0)::bigint as due_total,
+           count(*) filter (where wb.balance_paise > 0)::int as due_count,
+           coalesce(sum(case when wb.balance_paise < 0 then abs(wb.balance_paise) else 0 end), 0)::bigint as adv_total
+         from worker_balance wb
+         join workers w on w.id = wb.worker_id
+         where wb.org_id = $1 and w.status = 'active' and w.deleted_at is null
+           and exists (select 1 from worker_sites ws where ws.worker_id = w.id and ws.site_id = $2 and ws.deleted_at is null)`,
+        [req.auth!.orgId, siteId]
+      );
+
+      const paidMonthRes = await tx.query<{ s: string }>(
+        `select coalesce(sum(amount_paise), 0)::bigint as s from transactions
+         where org_id = $1 and site_id = $2 and type in ('payment', 'advance') and direction = 'debit'
+           and txn_date between $3::date and $4::date and deleted_at is null`,
+        [req.auth!.orgId, siteId, monthStart, dateStr]
+      );
+
+      const topDueRes = canSeeMoney
+        ? await tx.query(
+            `select w.id, w.name, w.category, w.phone_e164, wb.balance_paise
+             from worker_balance wb
+             join workers w on w.id = wb.worker_id
+             where wb.org_id = $1 and wb.balance_paise > 0 and w.status = 'active' and w.deleted_at is null
+               and exists (select 1 from worker_sites ws where ws.worker_id = w.id and ws.site_id = $2 and ws.deleted_at is null)
+             order by wb.balance_paise desc
+             limit 8`,
+            [req.auth!.orgId, siteId]
+          )
+        : { rows: [] };
+
+      const present = Number(attRes.rows[0]?.present ?? 0);
+      const absent = Number(attRes.rows[0]?.absent ?? 0);
+      const marked = Number(attRes.rows[0]?.marked ?? 0);
+
+      return {
+        site: siteCheck.rows[0],
+        date: dateStr,
+        today: {
+          present,
+          absent,
+          pending: Math.max(0, totalWorkers - marked),
+          total: totalWorkers,
+          units: Number(Number(attRes.rows[0]?.units ?? 0).toFixed(2)),
+          cost_paise: canSeeMoney ? Number(attRes.rows[0]?.cost ?? 0) : null,
+        },
+        due_total_paise: canSeeMoney ? Number(balRes.rows[0]?.due_total ?? 0) : null,
+        due_count: Number(balRes.rows[0]?.due_count ?? 0),
+        advance_excess_paise: canSeeMoney ? Number(balRes.rows[0]?.adv_total ?? 0) : null,
+        month_paid_paise: canSeeMoney ? Number(paidMonthRes.rows[0]?.s ?? 0) : null,
+        top_due: topDueRes.rows.map((r) => ({ ...r, balance_paise: Number(r.balance_paise) })),
+      };
+    });
+
+    res.setHeader('Cache-Control', 'private, max-age=30');
+    res.json(overview);
+  } catch (err) {
+    next(err);
+  }
+});
+
 /** GET /api/v1/dashboard/summary?date=YYYY-MM-DD (PRD H5) */
 router.get('/dashboard/summary', async (req, res, next) => {
   try {

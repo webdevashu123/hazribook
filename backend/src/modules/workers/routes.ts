@@ -118,11 +118,29 @@ router.get('/workers', async (req, res, next) => {
         );
       }
 
+      const refDate = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)
+        ? req.query.date
+        : todayIST();
+      const monthStart = `${refDate.slice(0, 7)}-01`;
+      const monthDaysIn = new Date(Date.UTC(Number(refDate.slice(0, 4)), Number(refDate.slice(5, 7)), 0)).getUTCDate();
+      const monthEnd = `${refDate.slice(0, 7)}-${String(monthDaysIn).padStart(2, '0')}`;
+      params.push(monthStart, monthEnd);
+      const msIdx = params.length - 1;
+      const meIdx = params.length;
+
       const r = await tx.query(
         `select w.id, w.name, w.phone_e164, w.category, w.gang_id, w.joined_on::text as joined_on,
                 w.left_on::text as left_on, w.photo_file_id, w.status, w.id_type, w.id_last4,
                 w.upi_id, w.ifsc, w.notes, w.rev, w.created_at, w.updated_at,
                 coalesce(wb.balance_paise, 0)::bigint as balance_paise,
+                (select coalesce(sum(a.units), 0) from attendance a
+                 where a.worker_id = w.id and a.org_id = w.org_id and a.work_date between $${msIdx}::date and $${meIdx}::date and a.deleted_at is null) as month_days,
+                (select coalesce(sum(a.earned_paise), 0)::bigint from attendance a
+                 where a.worker_id = w.id and a.org_id = w.org_id and a.work_date between $${msIdx}::date and $${meIdx}::date and a.deleted_at is null) as month_att_paise,
+                (select coalesce(sum(l.amount_paise), 0)::bigint from work_logs l
+                 where l.worker_id = w.id and l.org_id = w.org_id and l.counts_for_pay and l.work_date between $${msIdx}::date and $${meIdx}::date and l.deleted_at is null) as month_piece_paise,
+                (select max(t.txn_date)::text from transactions t
+                 where t.worker_id = w.id and t.org_id = w.org_id and t.type in ('payment', 'advance') and t.deleted_at is null) as last_payment_at,
                 (select rh.amount_paise from rate_history rh
                  where rh.worker_id = w.id and rh.deleted_at is null
                  order by rh.effective_from desc, rh.created_at desc limit 1)::bigint as current_rate_paise,
@@ -139,6 +157,9 @@ router.get('/workers', async (req, res, next) => {
       let rows = r.rows.map((row) => ({
         ...row,
         balance_paise: canSeeMoney ? Number(row.balance_paise ?? 0) : null,
+        month_days: Number(Number(row.month_days ?? 0).toFixed(2)),
+        month_earned_paise: canSeeMoney ? Number(row.month_att_paise ?? 0) + Number(row.month_piece_paise ?? 0) : null,
+        last_payment_at: row.last_payment_at ?? null,
         current_rate_paise: canSeeMoney && row.current_rate_paise != null ? Number(row.current_rate_paise) : null,
       }));
 

@@ -15,16 +15,17 @@ export const statusOptions: { value: number; name: Copy; color: string; tint: st
 ]
 export const copyAt = (en: boolean, copy: Copy) => copy[en ? 1 : 0]
 
-export function Bilingual({ text, en, secondary = 'text-muted', inline = false }: { text: Copy; en: boolean; secondary?: string; inline?: boolean }) {
-  return <span className={inline ? 'inline-flex flex-wrap items-baseline gap-x-2' : 'flex min-w-0 flex-col'}><span lang={en ? 'en' : 'hi'}>{copyAt(en, text)}</span><span lang={en ? 'hi' : 'en'} className={`text-sm leading-tight font-normal ${secondary}`}>{copyAt(!en, text)}</span></span>
+export function Bilingual({ text, en }: { text: Copy; en: boolean; secondary?: string; inline?: boolean }) {
+  // GL-1: Single-language mode — render ONLY the active language (no noisy double titles!)
+  return <span lang={en ? 'en' : 'hi'}>{copyAt(en, text)}</span>
 }
 
 export function Action({ children, onClick, disabled, kind = 'primary', type = 'button' }: { children: ReactNode; onClick?: () => void; disabled?: boolean; kind?: 'primary' | 'secondary' | 'text' | 'danger'; type?: 'button' | 'submit' }) {
   const tone = {
-    primary: 'min-h-14 w-full bg-navy text-white hover:bg-[#294c78]',
-    secondary: 'min-h-12 border border-line bg-surface text-primary hover:bg-soft',
-    text: 'min-h-12 text-primary hover:bg-soft',
-    danger: 'min-h-12 bg-[#a92121] text-white hover:bg-[#861b1b]',
+    primary: 'min-h-12 w-full bg-navy text-white hover:bg-[#294c78]',
+    secondary: 'min-h-11 border border-line bg-surface text-primary hover:bg-soft',
+    text: 'min-h-11 text-primary hover:bg-soft',
+    danger: 'min-h-11 bg-[#a92121] text-white hover:bg-[#861b1b]',
   }
   return <button type={type} onClick={onClick} disabled={disabled} className={`inline-flex items-center justify-center gap-2 rounded-xl px-4 py-1.5 text-center font-semibold disabled:cursor-not-allowed disabled:bg-soft disabled:text-muted ${tone[kind]}`}>{children}</button>
 }

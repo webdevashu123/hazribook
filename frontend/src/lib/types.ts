@@ -20,6 +20,9 @@ export interface ApiWorker {
   upi_id?: string | null
   notes?: string | null
   balance_paise: number | null
+  month_days?: number
+  month_earned_paise?: number | null
+  last_payment_at?: string | null
   current_rate_paise: number | null
   current_rate_type: 'day' | 'month' | 'hour' | null
 }
@@ -31,6 +34,9 @@ export type MappedWorker = Worker & {
   idLast4?: string | null
   upiId?: string | null
   notes?: string | null
+  monthDays?: number
+  monthEarned?: number
+  lastPaymentAt?: string | null
   rateType: 'day' | 'month' | 'hour'
 }
 
@@ -167,6 +173,9 @@ export function mapApiWorker(w: ApiWorker, idx: number, hazri: number | null): M
     idLast4: w.id_last4,
     upiId: w.upi_id,
     notes: w.notes,
+    monthDays: w.month_days ?? 0,
+    monthEarned: paiseToRupees(w.month_earned_paise),
+    lastPaymentAt: w.last_payment_at ?? null,
     hazri,
     balance: paiseToRupees(w.balance_paise),
   }

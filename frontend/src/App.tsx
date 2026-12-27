@@ -13,7 +13,7 @@ import { MoreSection, PaisaSection, SettlementSection, WorkersSection, WorkSecti
 import PdfTemplates from './PdfTemplates'
 import { WorkerForm } from './MobileOnboarding'
 import type { NewWorker } from './MobileOnboarding'
-import { apiFetch, clearTokens, flushOutbox, getAccessToken, todayIST } from './lib/api'
+import { apiFetch, clearTokens, flushOutbox, getAccessToken, getOutbox, todayIST } from './lib/api'
 import { mapApiWorker, monthBoundsOf, rupeesToPaise } from './lib/types'
 import type {
   ApiInvite,
@@ -61,15 +61,20 @@ function Icon({ name, size = 24 }: { name: IconName; size?: number }) {
   )
 }
 
-const nav: { id: View; text: Copy; icon: IconName }[] = [
+// GL-4: Clean 6-item single-line desktop sidebar; sub-features live in Hazri/Paisa segmented sub-tabs
+const sidebarNav: { id: View; text: Copy; icon: IconName }[] = [
   { id: 'overview', text: ['होम', 'Home'], icon: 'grid' },
   { id: 'attendance', text: ['हाज़री', 'Hazri'], icon: 'calendar' },
   { id: 'workers', text: ['मज़दूर', 'Workers'], icon: 'users' },
-  { id: 'work', text: ['काम', 'Work'], icon: 'work' },
   { id: 'payments', text: ['पैसा', 'Paisa'], icon: 'wallet' },
-  { id: 'settlement', text: ['हिसाब बंद', 'Settlement'], icon: 'check' },
   { id: 'reports', text: ['रिपोर्ट', 'Reports'], icon: 'book' },
   { id: 'more', text: ['और', 'More'], icon: 'more' },
+]
+
+const nav: { id: View; text: Copy; icon: IconName }[] = [
+  ...sidebarNav,
+  { id: 'work', text: ['काम', 'Work'], icon: 'work' },
+  { id: 'settlement', text: ['हिसाब बंद', 'Settlement'], icon: 'check' },
 ]
 
 export default function App() {
@@ -90,7 +95,13 @@ export default function App() {
   const [day, setDay] = useState(() => todayIST())
   const [online, setOnline] = useState(navigator.onLine)
   const [syncState, setSyncState] = useState<'synced' | 'waiting' | 'problem'>('synced')
+  const [outboxCount, setOutboxCount] = useState(() => getOutbox().length)
+  const [hazriDirtyCount, setHazriDirtyCount] = useState(0)
+  const [hazriMode, setHazriMode] = useState<'daily' | 'month'>('daily')
+  const [workerFilterSeed, setWorkerFilterSeed] = useState<'all' | 'due'>('all')
+  const [reportInitialTab, setReportInitialTab] = useState<'statement' | 'monthly' | 'site' | 'muster' | 'baaki' | undefined>(undefined)
   const [toast, setToast] = useState<{ text: string; tone?: 'ok' | 'err' } | null>(null)
+  const outboxDialog = useRef<HTMLDialogElement>(null)
 
   // Live PostgreSQL state
   const [sites, setSites] = useState<SiteItem[]>([])
@@ -143,6 +154,23 @@ export default function App() {
 
   const t = (copy: Copy) => copy[en ? 1 : 0]
   const showToast = (text: string, tone: 'ok' | 'err' = 'ok') => setToast({ text, tone })
+
+  useEffect(() => {
+    const onOutbox = () => {
+      const n = getOutbox().length
+      setOutboxCount(n)
+      if (n > 0) setSyncState('waiting')
+    }
+    window.addEventListener('hz-outbox-changed', onOutbox)
+    return () => window.removeEventListener('hz-outbox-changed', onOutbox)
+  }, [])
+
+  const setLang = (nextEn: boolean) => {
+    setEn(nextEn)
+    if (session) {
+      void apiFetch('/me/preferences', { method: 'PATCH', body: { lang: nextEn ? 'en' : 'hi' } }).catch(() => {})
+    }
+  }
 
   useEffect(() => {
     document.documentElement.lang = en ? 'en' : 'hi'
@@ -668,97 +696,151 @@ export default function App() {
   return (
     <div data-theme={dark ? 'dark' : 'light'} className="min-h-screen bg-paper font-sans text-ink">
       <TopApiBar active={apiBusy} />
-      {/* Desktop Sidebar (Clean 8 Tabs, NO Design Studio Clutter) */}
-      <aside className="fixed inset-y-0 left-0 z-20 hidden w-60 flex-col border-r border-line bg-surface lg:flex">
-        <div className="flex h-20 items-center gap-3 border-b border-line px-6">
-          <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-navy text-white"><Icon name="book" /></span>
+      {/* GL-4: Clean 6-item SINGLE-LINE Desktop Sidebar */}
+      <aside className="fixed inset-y-0 left-0 z-20 hidden w-56 flex-col border-r border-line bg-surface lg:flex">
+        <div className="flex h-16 items-center gap-3 border-b border-line px-5">
+          <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-navy text-white"><Icon name="book" size={20} /></span>
           <div className="min-w-0">
-            <div className="text-xl leading-tight font-extrabold tracking-tight text-primary">HazriBook<span className="text-safety">.</span></div>
-            <p className="truncate text-xs text-muted">{session.orgName}</p>
+            <div className="text-lg leading-tight font-extrabold tracking-tight text-primary">HazriBook<span className="text-safety">.</span></div>
+            <p className="truncate text-[11px] text-muted">{session.orgName}</p>
           </div>
         </div>
-        <div className="px-4 pt-6">
-          <p className="mb-3 px-3 text-xs font-bold uppercase tracking-wider text-muted">{t(['कार्यस्थल', 'Workspace'])}</p>
+        <div className="px-3 pt-4">
           <nav aria-label={t(['मुख्य मेनू', 'Main navigation'])} className="space-y-1">
-            {nav.map(item => (
-              <button
-                key={item.id}
-                onClick={() => switchView(item.id)}
-                aria-current={view === item.id ? 'page' : undefined}
-                className={`relative flex min-h-13 w-full items-center gap-3 rounded-xl px-3 text-left font-semibold ${
-                  view === item.id ? 'bg-soft text-primary' : 'text-muted hover:bg-paper'
-                }`}
-              >
-                {view === item.id && <span className="absolute inset-y-3 left-0 w-1 rounded-full bg-safety" />}
-                <Icon name={item.icon} />
-                <Bilingual text={item.text} en={en} />
-              </button>
-            ))}
+            {sidebarNav.map(item => {
+              const active = view === item.id || (item.id === 'attendance' && view === 'work') || (item.id === 'payments' && view === 'settlement')
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => switchView(item.id)}
+                  aria-current={active ? 'page' : undefined}
+                  className={`relative flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-left text-sm font-bold whitespace-nowrap ${
+                    active ? 'bg-soft text-primary' : 'text-muted hover:bg-paper hover:text-primary'
+                  }`}
+                >
+                  {active && <span className="absolute inset-y-2.5 left-0 w-1 rounded-full bg-safety" />}
+                  <Icon name={item.icon} size={20} />
+                  <span>{t(item.text)}</span>
+                </button>
+              )
+            })}
           </nav>
         </div>
-        <div className="mt-auto space-y-1 border-t border-line p-4">
-          <button onClick={() => setDark(!dark)} aria-pressed={dark} className="flex min-h-11 w-full items-center gap-3 rounded-xl px-2 text-left text-sm font-semibold text-primary hover:bg-soft">
-            <Icon name={dark ? 'sun' : 'moon'} size={20} />
-            <Bilingual text={dark ? ['लाइट मोड', 'Light mode'] : ['डार्क मोड', 'Dark mode']} en={en} />
+        <div className="mt-auto space-y-1 border-t border-line p-3">
+          <button onClick={() => setDark(!dark)} aria-pressed={dark} className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-left text-sm font-semibold text-primary hover:bg-soft">
+            <Icon name={dark ? 'sun' : 'moon'} size={18} />
+            <span>{t(dark ? ['लाइट मोड', 'Light mode'] : ['डार्क मोड', 'Dark mode'])}</span>
           </button>
         </div>
       </aside>
 
-      <div className="lg:pl-60">
-        <header className="border-b border-line bg-surface">
-          <div className="mx-auto flex min-h-20 max-w-[1500px] flex-wrap items-center justify-between gap-x-3 gap-y-1 px-4 py-2 sm:px-8">
-            <div className="hidden items-center gap-2 text-sm text-muted lg:flex">
-              <span>{session.orgName}</span>
-              <Icon name="next" size={16} />
-              <span className="font-bold text-primary">{t(current?.text ?? ['होम', 'Home'])}</span>
-            </div>
-            <div className="flex items-center gap-2 lg:hidden">
-              <span className="grid size-10 place-items-center rounded-xl bg-navy text-white"><Icon name="book" size={22} /></span>
-              <span className="text-xl font-extrabold tracking-tight text-primary">HazriBook<span className="text-safety">.</span></span>
-            </div>
-            <div className="flex items-center gap-2 sm:gap-3">
+      <div className="lg:pl-56">
+        {/* GL-5: Compact Header with Site Chip + Sync Dot + 44px HI|EN + Avatar Menu */}
+        <header className="sticky top-0 z-20 border-b border-line bg-surface">
+          <div className="mx-auto flex h-14 max-w-[1200px] items-center justify-between gap-2 px-3 sm:h-16 sm:px-6">
+            <div className="flex min-w-0 items-center gap-2">
+              <div className="hidden items-center gap-2 text-sm text-muted lg:flex">
+                <span className="truncate max-w-[180px]">{session.orgName}</span>
+                <Icon name="next" size={14} />
+                <span className="font-bold text-primary">{t(current?.text ?? ['होम', 'Home'])}</span>
+              </div>
+              <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-navy text-white lg:hidden"><Icon name="book" size={19} /></span>
               {sites.length > 0 && (
-                <label className="hidden min-h-11 items-center gap-2 rounded-xl border border-line bg-paper pl-3 pr-1 text-primary sm:flex">
-                  <Icon name="pin" size={18} />
+                <label className="flex min-h-11 min-w-0 max-w-[148px] items-center gap-1 rounded-xl border border-line bg-paper pl-2 pr-1 text-primary sm:max-w-[240px] sm:pl-2.5">
+                  <Icon name="pin" size={15} />
                   <select
                     aria-label={t(['साइट चुनें', 'Select site'])}
                     value={activeSiteId ?? ''}
                     onChange={e => setActiveSiteId(e.target.value)}
-                    className="min-h-10 min-w-[160px] !border-0 !bg-transparent py-1.5 text-sm font-bold text-primary hover:!bg-transparent"
+                    className="min-h-10 w-full min-w-0 truncate !border-0 !bg-transparent !py-0 !pl-0 !pr-4 text-xs font-bold text-primary hover:!bg-transparent sm:text-sm"
                   >
                     {sites.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
                   </select>
                 </label>
               )}
-              <button onClick={() => setEn(!en)} aria-label={en ? 'Switch to Hindi' : 'Switch to English'} className="flex min-h-11 items-center gap-0.5 rounded-xl border border-line p-1 text-sm font-bold text-muted">
-                <span className={`rounded-lg px-2 py-1.5 ${!en ? 'bg-navy text-white' : ''}`}>HI</span>
-                <span className={`rounded-lg px-2 py-1.5 ${en ? 'bg-navy text-white' : ''}`}>EN</span>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+              {/* Sync Dot Button (GL-5) */}
+              <button
+                type="button"
+                onClick={() => outboxDialog.current?.showModal()}
+                aria-label={t(['सिंक स्थिति', 'Sync status'])}
+                className="relative grid size-11 place-items-center rounded-xl border border-line bg-paper hover:bg-soft"
+              >
+                <span className={`size-2.5 rounded-full ${!online || syncState === 'problem' ? 'bg-due' : outboxCount > 0 || syncState === 'waiting' ? 'bg-warning' : 'bg-credit'}`} />
+                {outboxCount > 0 && (
+                  <span className="absolute -top-1 -right-1 grid min-w-4 h-4 place-items-center rounded-full bg-warning px-1 text-[10px] font-black text-[#1e1206]">
+                    {outboxCount}
+                  </span>
+                )}
               </button>
-              <button className={`${iconButton} lg:hidden`} aria-label={t(['डार्क मोड', 'Dark mode'])} onClick={() => setDark(!dark)}>
-                <Icon name={dark ? 'sun' : 'moon'} size={21} />
+
+              <button
+                onClick={() => setLang(!en)}
+                aria-label={en ? 'Switch to Hindi' : 'Switch to English'}
+                className="flex min-h-11 items-center rounded-xl border border-line p-0.5 text-xs font-extrabold text-muted"
+              >
+                <span className={`grid h-9 min-w-8 place-items-center rounded-lg px-1.5 ${!en ? 'bg-navy text-white' : ''}`}>HI</span>
+                <span className={`grid h-9 min-w-8 place-items-center rounded-lg px-1.5 ${en ? 'bg-navy text-white' : ''}`}>EN</span>
               </button>
-              <span className="hidden size-10 place-items-center rounded-full bg-[#f6e9da] text-sm font-bold text-[#684422] lg:grid" title={`${session.user.name} (${session.role})`}>
+
+              <button
+                type="button"
+                onClick={() => switchView('more')}
+                aria-label={`${session.user.name} (${session.role})`}
+                className="grid size-11 place-items-center rounded-full bg-[#f6e9da] text-xs font-extrabold text-[#684422]"
+                title={`${session.user.name} (${session.role})`}
+              >
                 {session.user.name.slice(0, 2).toUpperCase()}
-              </span>
+              </button>
             </div>
           </div>
         </header>
 
-        <main className="mx-auto max-w-[1200px] px-4 pt-4 pb-28 sm:px-6 sm:pt-6 lg:pb-12">
-          {!online && <div className="mb-4"><Offline en={en} /></div>}
+        <main className="mx-auto max-w-[1200px] px-4 pt-3 pb-24 sm:px-6 sm:pt-5 lg:pb-10">
+          {!online && <div className="mb-3"><Offline en={en} /></div>}
 
-          {sites.length > 0 && view !== 'more' && (
-            <label className="mb-4 flex min-h-12 items-center gap-2 rounded-xl border border-line bg-surface pl-3 pr-1 text-primary sm:hidden">
-              <Icon name="pin" size={18} />
-              <select
-                aria-label={t(['साइट चुनें', 'Select site'])}
-                value={activeSiteId ?? ''}
-                onChange={e => setActiveSiteId(e.target.value)}
-                className="min-h-11 min-w-0 flex-1 !border-0 !bg-transparent text-sm font-bold text-primary hover:!bg-transparent"
-              >
-                {sites.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-              </select>
-            </label>
+          {/* GL-4 / WR-3: Contextual Sub-Tabs inside Hazri (Daily | Month | Kaam) */}
+          {(view === 'attendance' || view === 'work') && (
+            <div className="mb-3 grid grid-cols-3 gap-1 rounded-xl bg-soft p-1" role="tablist" aria-label="Hazri sections">
+              <button
+                type="button" role="tab" aria-selected={view === 'attendance' && hazriMode === 'daily'}
+                onClick={() => { setHazriMode('daily'); switchView('attendance') }}
+                className={`min-h-11 rounded-lg text-sm font-bold transition ${view === 'attendance' && hazriMode === 'daily' ? 'bg-surface text-primary shadow-card' : 'text-muted hover:text-primary'}`}
+              >{t(['दैनिक', 'Daily'])}</button>
+              <button
+                type="button" role="tab" aria-selected={view === 'attendance' && hazriMode === 'month'}
+                onClick={() => { setHazriMode('month'); switchView('attendance') }}
+                className={`min-h-11 rounded-lg text-sm font-bold transition ${view === 'attendance' && hazriMode === 'month' ? 'bg-surface text-primary shadow-card' : 'text-muted hover:text-primary'}`}
+              >{t(['महीना', 'Month'])}</button>
+              <button
+                type="button" role="tab" aria-selected={view === 'work'}
+                onClick={() => switchView('work')}
+                className={`min-h-11 rounded-lg text-sm font-bold transition ${view === 'work' ? 'bg-surface text-primary shadow-card' : 'text-muted hover:text-primary'}`}
+              >{t(['काम', 'Work'])}</button>
+            </div>
+          )}
+
+          {/* GL-4: Contextual Sub-Tabs inside Paisa (Ledger | Settlement | Baaki) */}
+          {(view === 'payments' || view === 'settlement') && (
+            <div className="mb-3 grid grid-cols-3 gap-1 rounded-xl bg-soft p-1" role="tablist" aria-label="Paisa sections">
+              <button
+                type="button" role="tab" aria-selected={view === 'payments'}
+                onClick={() => switchView('payments')}
+                className={`min-h-11 rounded-lg text-sm font-bold transition ${view === 'payments' ? 'bg-surface text-primary shadow-card' : 'text-muted hover:text-primary'}`}
+              >{t(['खाता', 'Ledger'])}</button>
+              <button
+                type="button" role="tab" aria-selected={view === 'settlement'}
+                onClick={() => switchView('settlement')}
+                className={`min-h-11 rounded-lg text-sm font-bold transition ${view === 'settlement' ? 'bg-surface text-primary shadow-card' : 'text-muted hover:text-primary'}`}
+              >{t(['हिसाब बंद', 'Settlement'])}</button>
+              <button
+                type="button" role="tab" aria-selected={false}
+                onClick={() => { setReportInitialTab('baaki'); switchView('reports') }}
+                className="min-h-11 rounded-lg text-sm font-bold text-muted transition hover:text-primary"
+              >{t(['बाकी', 'Baaki'])}</button>
+            </div>
           )}
 
           {!workspaceReady && view !== 'more' ? (
@@ -786,9 +868,10 @@ export default function App() {
               onMarkHazri={() => switchView('attendance')}
               onPay={idx => { setPayWorkerIdx(idx ?? 0); setAmount(''); setTransaction('payment'); cashDialog.current?.showModal() }}
               onAddWorker={() => { setWorkerFormKey(k => k + 1); workerDialog.current?.showModal() }}
-              onOpenReports={() => switchView('reports')}
+              onOpenReports={() => { setReportInitialTab(undefined); switchView('reports') }}
+              onOpenWork={() => switchView('work')}
               onOpenWorker={idx => { setPayWorkerIdx(idx); setAmount(''); setTransaction('payment'); cashDialog.current?.showModal() }}
-              onOpenWorkers={() => switchView('workers')}
+              onOpenWorkers={dueOnly => { setWorkerFilterSeed(dueOnly ? 'due' : 'all'); switchView('workers') }}
             />
           ) : view === 'attendance' ? (
             !siteDataReady ? (
@@ -803,6 +886,8 @@ export default function App() {
               getMark={getMark}
               saving={savingHazri}
               isLocked={dayLocked}
+              initialMode={hazriMode}
+              onDirtyChange={setHazriDirtyCount}
               onSaveDay={saveDayMarks}
               onCopyYesterday={copyYesterdayFromApi}
               onOpenDetail={idx => { setEditingIdx(idx); setDraftMark(getMark(day, idx)); hazriDialog.current?.showModal() }}
@@ -813,6 +898,7 @@ export default function App() {
               en={en}
               workers={workers}
               siteName={activeSite?.name ?? ''}
+              initialBalFilter={workerFilterSeed}
               loading={!siteDataReady || dataLoading}
               canAdd={session.permissions.canAddWorker}
               canViewMoney={session.permissions.canViewRatesAndBalances}
@@ -881,12 +967,15 @@ export default function App() {
                 workers={workers}
                 txns={txns}
                 initialWorkerApiId={reportWorkerApiId}
+                initialTab={reportInitialTab}
               />
             </section>
           ) : (
             <MoreSection
               en={en}
               dark={dark}
+              userName={session.user.name}
+              userPhone={session.user.phone_e164 ?? session.user.email ?? ''}
               orgName={session.orgName}
               role={session.role}
               sites={sites}
@@ -898,9 +987,10 @@ export default function App() {
               canRestore={session.permissions.canSoftDelete}
               canViewMoney={session.permissions.canViewRatesAndBalances}
               onToggleDark={() => setDark(!dark)}
-              onToggleLang={() => setEn(!en)}
-              onOpenReports={() => switchView('reports')}
+              onToggleLang={() => setLang(!en)}
+              onOpenReports={() => { setReportInitialTab(undefined); switchView('reports') }}
               onOpenSettlement={() => switchView('settlement')}
+              onOpenWork={() => switchView('work')}
               onCreateInvite={async (role, site_ids) => {
                 const res = await apiFetch<{ invite: ApiInvite; whatsapp_message: string }>('/org/members/invite', {
                   method: 'POST',
@@ -944,18 +1034,37 @@ export default function App() {
         </main>
       </div>
 
-      {/* Mobile Bottom Nav */}
-      <nav aria-label={t(['मुख्य मेनू', 'Main navigation'])} className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-5 gap-0.5 border-t border-line bg-surface px-1 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] lg:hidden">
-        {nav.filter(item => ['overview', 'attendance', 'workers', 'payments', 'more'].includes(item.id)).map(item => {
-          const active = view === item.id || ((view === 'reports' || view === 'settlement' || view === 'work') && item.id === 'more')
+      {/* Mobile Bottom Nav (HZ-2: hidden while Hazri dirty save bar takes its place!) */}
+      <nav aria-label={t(['मुख्य मेनू', 'Main navigation'])} className={`fixed inset-x-0 bottom-0 z-20 grid grid-cols-5 gap-0.5 border-t border-line bg-surface px-1 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] lg:hidden ${view === 'attendance' && hazriDirtyCount > 0 ? 'hidden' : ''}`}>
+        {sidebarNav.filter(item => item.id !== 'reports').map(item => {
+          const active = view === item.id || (item.id === 'attendance' && view === 'work') || (item.id === 'payments' && view === 'settlement') || (item.id === 'more' && view === 'reports')
           return (
-            <button key={item.id} onClick={() => switchView(item.id)} aria-current={active ? 'page' : undefined} className={`flex min-h-14 flex-col items-center justify-center gap-0.5 rounded-xl px-0.5 py-1 text-center text-sm leading-tight font-semibold ${active ? 'bg-soft text-primary' : 'text-muted hover:bg-paper'}`}>
-              <Icon name={item.icon} size={21} />
+            <button key={item.id} onClick={() => switchView(item.id)} aria-current={active ? 'page' : undefined} className={`flex min-h-14 flex-col items-center justify-center gap-0.5 rounded-xl px-0.5 py-1 text-center text-xs leading-tight font-bold ${active ? 'bg-soft text-primary' : 'text-muted hover:bg-paper'}`}>
+              <Icon name={item.icon} size={20} />
               <span>{t(item.text)}</span>
             </button>
           )
         })}
       </nav>
+
+      {/* GL-5: Sync & Outbox Status Dialog */}
+      <dialog ref={outboxDialog} className={`${card} fixed inset-x-0 bottom-0 mx-auto max-h-[calc(100%-1rem)] w-full max-w-sm space-y-3 overflow-auto rounded-b-none p-5 text-ink backdrop:bg-[#0b1a2c]/60 sm:inset-y-0 sm:m-auto sm:rounded-xl`}>
+        <div className="flex items-start justify-between gap-2">
+          <h2 className="text-lg font-extrabold text-primary">{t(['सिंक और डेटा स्थिति', 'Sync & Offline Queue'])}</h2>
+          <button className={iconButton} onClick={() => outboxDialog.current?.close()} aria-label={t(['बंद करें', 'Close'])}><Icon name="x" /></button>
+        </div>
+        <div className="space-y-2 rounded-xl bg-paper p-3 text-sm">
+          <div className="flex justify-between"><span className="text-muted">{t(['कनेक्शन', 'Network'])}</span><strong className={online ? 'text-credit' : 'text-due'}>{online ? t(['ऑनलाइन', 'Online']) : t(['ऑफ़लाइन', 'Offline'])}</strong></div>
+          <div className="flex justify-between"><span className="text-muted">{t(['बाकी सिंक बदलाव', 'Pending offline ops'])}</span><strong className="tabular-nums">{outboxCount}</strong></div>
+        </div>
+        <Action onClick={async () => {
+          const r = await flushOutbox().catch(() => ({ synced: 0, rejected: 0 }))
+          setOutboxCount(getOutbox().length)
+          if (activeSiteId) await loadSiteData(activeSiteId, day)
+          outboxDialog.current?.close()
+          showToast(en ? `Synced (${r.synced} queued)` : `सिंक पूरा (${r.synced} बदलाव)`)
+        }}>{t(['अभी सिंक करें', 'Sync now'])}</Action>
+      </dialog>
 
       {/* Live Toast Notification */}
       {toast && (

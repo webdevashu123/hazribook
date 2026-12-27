@@ -58,6 +58,7 @@ export default function PdfTemplates({
   workers,
   txns,
   initialWorkerApiId,
+  initialTab,
 }: {
   en: boolean
   orgName?: string
@@ -67,8 +68,12 @@ export default function PdfTemplates({
   workers?: MappedWorker[]
   txns?: ApiTxn[]
   initialWorkerApiId?: string | null
+  initialTab?: ReportTab
 }) {
-  const [kind, setKind] = useState<ReportTab>('statement')
+  const [kind, setKind] = useState<ReportTab>(initialTab ?? 'statement')
+  useEffect(() => {
+    if (initialTab) setKind(initialTab)
+  }, [initialTab])
   const [selectedMonth, setSelectedMonth] = useState(() => (day ?? sampleDate).slice(0, 7))
   const [scopeAllSites, setScopeAllSites] = useState(false)
   const [selectedWorkerId, setSelectedWorkerId] = useState(initialWorkerApiId ?? workers?.[0]?.apiId ?? '')

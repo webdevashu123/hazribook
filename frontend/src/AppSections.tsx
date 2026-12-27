@@ -84,6 +84,7 @@ export function WorkersSection({
   onPay,
   onOpenReport,
   onArchiveWorker,
+  initialBalFilter,
   loading,
 }: {
   en: boolean
@@ -92,6 +93,7 @@ export function WorkersSection({
   canAdd: boolean
   canViewMoney: boolean
   canPay: boolean
+  initialBalFilter?: 'all' | 'due' | 'adv'
   loading?: boolean
   onAddWorker: () => void
   onEditWorker: (worker: MappedWorker) => void
@@ -100,10 +102,15 @@ export function WorkersSection({
   onArchiveWorker: (workerApiId: string, workerName: string) => Promise<void>
 }) {
   const [query, setQuery] = useState('')
-  const [balFilter, setBalFilter] = useState<'all' | 'due' | 'adv'>('all')
+  const [balFilter, setBalFilter] = useState<'all' | 'due' | 'adv'>(initialBalFilter ?? 'all')
   const [sortBy, setSortBy] = useState<'name' | 'balance'>('name')
   const [selectedApiId, setSelectedApiId] = useState<string | null>(workers[0]?.apiId ?? null)
+  const [mobileProfileOpen, setMobileProfileOpen] = useState(false)
   const t = (c: Copy) => copyAt(en, c)
+
+  useEffect(() => {
+    if (initialBalFilter) setBalFilter(initialBalFilter)
+  }, [initialBalFilter])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -121,45 +128,52 @@ export function WorkersSection({
   const activeWorker = workers.find(w => w.apiId === selectedApiId) ?? filtered[0] ?? null
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-[26px] leading-tight font-extrabold text-primary">
+    <div className="space-y-3">
+      {/* WK-3: Inline header + compact + button on mobile (no wasted row!) */}
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-2xl leading-tight font-extrabold text-primary">
             <Bilingual text={['मज़दूर सूची', 'Workers']} en={en} inline />
           </h1>
-          <p className="text-sm text-muted">{workers.length} {t(['सक्रिय मज़दूर', 'active workers'])} · {siteName}</p>
+          <p className="truncate text-xs text-muted">{workers.length} {t(['सक्रिय', 'active'])} · {siteName}</p>
         </div>
         {canAdd && (
-          <button type="button" onClick={onAddWorker} className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-safety px-5 font-extrabold text-[#1e1206] shadow-sm hover:bg-[#ffaa52]">
-            + {t(['नया मज़दूर', 'Add Worker'])}
+          <button
+            type="button"
+            onClick={onAddWorker}
+            aria-label={t(['नया मज़दूर', 'Add Worker'])}
+            className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl bg-safety px-3.5 text-sm font-extrabold text-[#1e1206] shadow-sm hover:bg-[#ffaa52] sm:px-5"
+          >
+            <span className="text-lg leading-none">+</span>
+            <span className="hidden sm:inline">{t(['नया मज़दूर', 'Add Worker'])}</span>
           </button>
         )}
       </div>
 
-      <div className={`${card} flex flex-wrap items-center gap-2.5 p-3.5`}>
-        <div className="flex min-h-11 min-w-[200px] flex-1 items-center gap-2 rounded-xl border-[1.5px] border-line bg-paper px-3 focus-within:border-navy focus-within:bg-surface">
+      <div className={`${card} flex flex-wrap items-center gap-2 p-3`}>
+        <div className="flex min-h-11 min-w-[180px] flex-1 items-center gap-2 rounded-xl border border-line bg-paper px-3 focus-within:border-navy focus-within:bg-surface">
           <SearchIcon />
           <input
             type="search"
-            className="h-10 w-full min-w-0 bg-transparent text-base text-ink placeholder:text-muted focus:outline-none"
+            className="h-10 w-full min-w-0 bg-transparent text-sm text-ink placeholder:text-muted focus:outline-none"
             value={query}
             onChange={e => setQuery(e.target.value)}
-            placeholder={t(['नाम, नंबर या काम से खोजें…', 'Search by name, phone or role…'])}
+            placeholder={t(['नाम, नंबर या काम खोजें…', 'Search name, phone or role…'])}
           />
-          {query && <button type="button" onClick={() => setQuery('')} className="grid size-7 place-items-center rounded-full bg-soft text-xs font-bold text-primary">✕</button>}
+          {query && <button type="button" onClick={() => setQuery('')} className="grid size-8 place-items-center rounded-full bg-soft text-xs font-bold text-primary">✕</button>}
         </div>
         {canViewMoney && (
           <div className="flex flex-wrap gap-1.5">
             {([['all', ['सभी', 'All']], ['due', ['देना है', 'Baaki']], ['adv', ['लेना है', 'Advance']]] as const).map(([k, lbl]) => (
-              <button key={k} type="button" onClick={() => setBalFilter(k)} className={`min-h-10 rounded-full border px-3 text-sm font-semibold ${balFilter === k ? 'border-navy bg-navy text-white' : 'border-line bg-surface text-primary hover:bg-soft'}`}>
+              <button key={k} type="button" onClick={() => setBalFilter(k)} className={`min-h-10 rounded-full border px-3 text-xs font-bold ${balFilter === k ? 'border-navy bg-navy text-white' : 'border-line bg-surface text-primary hover:bg-soft'}`}>
                 {t(lbl)}
               </button>
             ))}
           </div>
         )}
-        <select aria-label="Sort workers" value={sortBy} onChange={e => setSortBy(e.target.value as 'name' | 'balance')} className="min-h-10 text-sm">
+        <select aria-label="Sort workers" value={sortBy} onChange={e => setSortBy(e.target.value as 'name' | 'balance')} className="min-h-10 text-xs">
           <option value="name">{t(['क्रम: नाम', 'Sort: Name'])}</option>
-          {canViewMoney && <option value="balance">{t(['क्रम: ज़्यादा बाकी', 'Sort: Highest Baaki'])}</option>}
+          {canViewMoney && <option value="balance">{t(['ज़्यादा बाकी', 'Highest Baaki'])}</option>}
         </select>
       </div>
 
@@ -168,7 +182,7 @@ export function WorkersSection({
       ) : filtered.length === 0 ? (
         <div className={`${card} p-8 text-center text-muted`}>
           {workers.length === 0
-            ? t(['इस साइट पर अभी कोई मज़दूर नहीं है। "+ नया मज़दूर" दबाएँ।', 'No workers on this site yet. Tap "+ Add Worker".'])
+            ? t(['इस साइट पर अभी कोई मज़दूर नहीं है। "+" दबाकर जोड़ें।', 'No workers yet. Tap "+" to add one.'])
             : t(['कोई मज़दूर नहीं मिला।', 'No matching workers found.'])}
         </div>
       ) : (
@@ -178,26 +192,36 @@ export function WorkersSection({
               {filtered.map(w => {
                 const active = activeWorker?.apiId === w.apiId
                 return (
-                  <li key={w.apiId} className={`flex items-center gap-3 px-4 py-3 transition ${active ? 'bg-soft/75' : 'hover:bg-paper/60'}`}>
-                    <button type="button" onClick={() => setSelectedApiId(w.apiId)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+                  <li key={w.apiId} className={`flex items-center gap-2.5 px-3.5 py-3 transition sm:px-4 ${active ? 'bg-soft/75' : 'hover:bg-paper/60'}`}>
+                    {/* WK-1 & WK-2: Row tap opens profile; Balance ALWAYS visible right-aligned; ONLY Call + WA on row! */}
+                    <button
+                      type="button"
+                      onClick={() => { setSelectedApiId(w.apiId); setMobileProfileOpen(true) }}
+                      className="flex min-h-12 min-w-0 flex-1 items-center gap-2.5 text-left"
+                    >
                       <Avatar initials={w.initials} role={w.role} />
                       <div className="min-w-0 flex-1">
-                        <div className="truncate font-bold text-ink">{t(w.name)}</div>
-                        <div className="text-xs text-muted">
+                        <div className="truncate text-[15px] font-bold text-ink">{t(w.name)}</div>
+                        <div className="truncate text-xs text-muted">
                           {t(roles[w.role])}
                           {canViewMoney && <> · <span className="tabular-nums">{money(w.rate)}/{w.monthly ? t(['माह', 'mo']) : t(['दिन', 'day'])}</span></>}
+                          {(w.monthDays ?? 0) > 0 && <> · <span className="tabular-nums">{w.monthDays}d</span></>}
                         </div>
                       </div>
-                    </button>
-                    {canViewMoney && <div className="hidden sm:block"><Balance value={w.balance} en={en} /></div>}
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      {canAdd && (
-                        <button type="button" onClick={() => onEditWorker(w)} aria-label={`${t(['बदलें', 'Edit'])} ${t(w.name)}`} title={t(['बदलें', 'Edit'])} className="grid size-10 place-items-center rounded-full bg-soft text-primary hover:bg-navy hover:text-white">
-                          <EditIcon />
-                        </button>
+                      {canViewMoney && (
+                        <div className="shrink-0 text-right tabular-nums">
+                          <div className={`text-sm font-extrabold ${w.balance > 0 ? 'text-due' : w.balance < 0 ? 'text-credit' : 'text-settled'}`}>
+                            {money(Math.abs(w.balance))}
+                          </div>
+                          <div className="text-[10px] font-bold text-muted">
+                            {w.balance > 0 ? t(['देना है', 'Dena hai']) : w.balance < 0 ? t(['लेना है', 'Lena hai']) : t(['चुकता', 'Settled'])}
+                          </div>
+                        </div>
                       )}
-                      {w.mobile && <a href={`tel:${w.mobile}`} aria-label={`Call ${t(w.name)}`} className="grid size-10 place-items-center rounded-full bg-[#eaf5e9] text-[#24652a] hover:bg-[#d5ebd5]"><PhoneIcon /></a>}
-                      {w.mobile && <a href={`https://wa.me/${w.mobile.replace(/\D/g, '')}`} target="_blank" rel="noreferrer" aria-label={`WhatsApp ${t(w.name)}`} className="grid size-10 place-items-center rounded-full bg-[#e4f6ea] text-[#1b7e3e] hover:bg-[#cdebd6]"><ChatIcon /></a>}
+                    </button>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {w.mobile && <a href={`tel:${w.mobile}`} aria-label={`Call ${t(w.name)}`} className="grid size-11 place-items-center rounded-full bg-soft text-primary hover:bg-navy hover:text-white"><PhoneIcon /></a>}
+                      {w.mobile && <a href={`https://wa.me/${w.mobile.replace(/\D/g, '')}`} target="_blank" rel="noreferrer" aria-label={`WhatsApp ${t(w.name)}`} className="grid size-11 place-items-center rounded-full bg-soft text-primary hover:bg-navy hover:text-white"><ChatIcon /></a>}
                     </div>
                   </li>
                 )
@@ -206,40 +230,44 @@ export function WorkersSection({
           </div>
 
           {activeWorker && (
-            <aside className={`${card} space-y-4 p-5 xl:sticky xl:top-6`}>
-              <div className="flex items-center gap-3">
-                <Avatar initials={activeWorker.initials} role={activeWorker.role} />
-                <div className="min-w-0">
-                  <h2 className="truncate text-xl font-extrabold text-primary">{t(activeWorker.name)}</h2>
-                  <p className="text-sm text-muted">{t(roles[activeWorker.role])} · {activeWorker.mobile ?? '—'}</p>
+            <aside className={`${card} space-y-4 p-5 ${mobileProfileOpen ? 'block' : 'hidden xl:block'} xl:sticky xl:top-20`}>
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-3">
+                  <Avatar initials={activeWorker.initials} role={activeWorker.role} />
+                  <div className="min-w-0">
+                    <h2 className="truncate text-lg font-extrabold text-primary">{t(activeWorker.name)}</h2>
+                    <p className="text-xs text-muted">{t(roles[activeWorker.role])} · {activeWorker.mobile ?? '—'}</p>
+                  </div>
                 </div>
+                <button type="button" onClick={() => setMobileProfileOpen(false)} className="grid size-10 place-items-center rounded-lg text-muted hover:bg-soft xl:hidden">✕</button>
               </div>
               {canViewMoney && (
                 <div className={`rounded-xl p-4 text-center ${activeWorker.balance > 0 ? 'bg-[#ffefed] text-due' : activeWorker.balance < 0 ? 'bg-[#eaf5e9] text-credit' : 'bg-soft text-settled'}`}>
                   <div className="text-xs font-bold uppercase tracking-wide">
-                    {activeWorker.balance > 0 ? t(['बाकी / देना है', 'Baaki / Dena hai']) : activeWorker.balance < 0 ? t(['पेशगी / लेना है', 'Advance / Lena hai']) : t(['चुकता', 'Settled'])}
+                    {activeWorker.balance > 0 ? t(['बाकी / देना है', 'Dena hai']) : activeWorker.balance < 0 ? t(['पेशगी / लेना है', 'Lena hai']) : t(['चुकता', 'Settled'])}
                   </div>
-                  <div className="text-[34px] leading-tight font-extrabold tabular-nums">{money(Math.abs(activeWorker.balance))}</div>
+                  <div className="text-[32px] leading-tight font-extrabold tabular-nums">{money(Math.abs(activeWorker.balance))}</div>
                 </div>
               )}
               <div className="space-y-2 rounded-xl bg-paper p-3 text-sm">
                 {canViewMoney && <div className="flex justify-between"><span className="text-muted">{t(['दर', 'Rate'])}</span><strong>{money(activeWorker.rate)} / {activeWorker.monthly ? t(['माह', 'mo']) : t(['दिन', 'day'])}</strong></div>}
+                {(activeWorker.monthDays ?? 0) > 0 && <div className="flex justify-between"><span className="text-muted">{t(['इस महीने हाज़री', 'This month'])}</span><strong className="tabular-nums">{activeWorker.monthDays} {t(['दिन', 'days'])}</strong></div>}
                 <div className="flex justify-between"><span className="text-muted">{t(['साइट', 'Site'])}</span><strong>{siteName}</strong></div>
-                <div className="flex justify-between"><span className="text-muted">ID Proof</span><strong>{activeWorker.idLast4 ? `••••${activeWorker.idLast4}` : '—'}</strong></div>
+                {activeWorker.idLast4 && <div className="flex justify-between"><span className="text-muted">ID</span><strong>••••{activeWorker.idLast4}</strong></div>}
                 {activeWorker.upiId && <div className="flex justify-between"><span className="text-muted">UPI</span><strong>{activeWorker.upiId}</strong></div>}
-                {activeWorker.notes && <div className="flex justify-between gap-3"><span className="text-muted">{t(['नोट', 'Note'])}</span><strong className="text-right">{activeWorker.notes}</strong></div>}
+                {activeWorker.notes && <div className="flex justify-between gap-3"><span className="text-muted">{t(['भूमिका / नोट', 'Role / Note'])}</span><strong className="text-right">{activeWorker.notes}</strong></div>}
               </div>
               <div className="grid grid-cols-2 gap-2">
-                {canPay && <button type="button" onClick={() => onPay(activeWorker.id)} className="min-h-12 rounded-xl bg-safety font-extrabold text-[#1e1206] hover:bg-[#ffaa52]">+ {t(['पैसा दें', 'Add Paisa'])}</button>}
+                {canPay && <button type="button" onClick={() => onPay(activeWorker.id)} className="min-h-12 rounded-xl bg-safety font-extrabold text-[#1e1206] hover:bg-[#ffaa52]">{t(['पैसा दें', 'Add Paisa'])}</button>}
                 <Action kind="secondary" onClick={() => onOpenReport(activeWorker.apiId)}><HomeIcon name="report" size={18} />PDF</Action>
               </div>
               {canAdd && (
-                <div className="grid grid-cols-2 gap-2">
-                  <button type="button" onClick={() => onEditWorker(activeWorker)} className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl border border-navy bg-surface px-3 text-xs font-bold text-primary hover:bg-soft">
-                    <EditIcon /> {t(['बदलें / Edit', 'Edit Details'])}
+                <div className="grid grid-cols-2 gap-2 border-t border-line pt-3">
+                  <button type="button" onClick={() => onEditWorker(activeWorker)} className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-line bg-surface px-3 text-xs font-bold text-primary hover:bg-soft">
+                    <EditIcon /> {t(['बदलें', 'Edit'])}
                   </button>
-                  <button type="button" onClick={() => void onArchiveWorker(activeWorker.apiId, t(activeWorker.name))} className="min-h-10 rounded-xl border border-line px-3 text-xs font-bold text-due hover:bg-[#ffefed]">
-                    {t(['आर्काइव करें', 'Archive'])}
+                  <button type="button" onClick={() => void onArchiveWorker(activeWorker.apiId, t(activeWorker.name))} className="min-h-11 rounded-xl border border-line px-3 text-xs font-bold text-due hover:bg-[#ffefed]">
+                    {t(['आर्काइव', 'Archive'])}
                   </button>
                 </div>
               )}
@@ -406,6 +434,7 @@ export function PaisaSection({
   onReverse: (txnId: string, reason: string) => Promise<void>
 }) {
   const [filter, setFilter] = useState<'all' | 'advance' | 'payment' | 'deduction' | 'bonus' | 'opening' | 'reversal'>('all')
+  const [searchQ, setSearchQ] = useState('')
   const [reversingId, setReversingId] = useState<string | null>(null)
   const [reverseBusy, setReverseBusy] = useState(false)
   const [reason, setReason] = useState('')
@@ -413,7 +442,28 @@ export function PaisaSection({
   const totalDue = workers.reduce((s, w) => s + Math.max(0, w.balance), 0)
   const totalAdv = workers.reduce((s, w) => s + Math.max(0, -w.balance), 0)
   const totalPaid = txns.filter(x => x.type === 'payment' && !x.is_reversed).reduce((s, x) => s + paiseToRupees(x.amount_paise), 0)
-  const visible = txns.filter(x => filter === 'all' || x.type === filter)
+  const visible = txns.filter(x => {
+    if (filter !== 'all' && x.type !== filter) return false
+    const q = searchQ.trim().toLowerCase()
+    return !q || x.worker_name.toLowerCase().includes(q) || (x.note ?? '').toLowerCase().includes(q)
+  })
+  const groupedByDate = useMemo(() => {
+    const map = new Map<string, ApiTxn[]>()
+    for (const tx of visible) {
+      const list = map.get(tx.txn_date) ?? []
+      list.push(tx)
+      map.set(tx.txn_date, list)
+    }
+    return Array.from(map.entries())
+  }, [visible])
+  const typeLabel = (tp: string) => {
+    if (tp === 'payment') return t(['भुगतान', 'Payment'])
+    if (tp === 'advance') return t(['पेशगी', 'Advance'])
+    if (tp === 'deduction') return t(['कटौती', 'Deduction'])
+    if (tp === 'bonus') return t(['बोनस', 'Bonus'])
+    if (tp === 'opening') return t(['ओपनिंग', 'Opening'])
+    return t(['रिवर्सल', 'Reversal'])
+  }
 
   const submitReverse = async (id: string) => {
     if (!reason.trim()) return
@@ -451,15 +501,68 @@ export function PaisaSection({
 
       {reverseBusy && <PaisaCoinLoader en={en} label={['एंट्री उलटी जा रही है…', 'Reversing entry…']} />}
 
-      <div className="flex flex-wrap gap-1.5">
-        {(['all', 'advance', 'payment', 'deduction', 'bonus', 'opening', 'reversal'] as const).map(tp => (
-          <button key={tp} type="button" onClick={() => setFilter(tp)} className={`min-h-10 rounded-full border px-3.5 text-sm font-semibold capitalize ${filter === tp ? 'border-navy bg-navy text-white' : 'border-line bg-surface text-primary hover:bg-soft'}`}>
-            {tp}
-          </button>
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-h-11 min-w-[180px] flex-1 items-center gap-2 rounded-xl border border-line bg-surface px-3">
+          <SearchIcon />
+          <input
+            type="search"
+            value={searchQ}
+            onChange={e => setSearchQ(e.target.value)}
+            placeholder={t(['नाम या नोट से खोजें…', 'Search worker or note…'])}
+            className="h-10 w-full bg-transparent text-sm focus:outline-none"
+          />
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {(['all', 'advance', 'payment', 'deduction', 'bonus', 'opening', 'reversal'] as const).map(tp => (
+            <button key={tp} type="button" onClick={() => setFilter(tp)} className={`min-h-10 rounded-full border px-3 text-xs font-bold capitalize ${filter === tp ? 'border-navy bg-navy text-white' : 'border-line bg-surface text-primary hover:bg-soft'}`}>
+              {tp === 'all' ? t(['सभी', 'All']) : typeLabel(tp)}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* PA-3: Mobile card list with date groups */}
+      <div className="space-y-3 sm:hidden">
+        {loading && txns.length === 0 ? (
+          <PaisaCoinLoader en={en} label={['हिसाब लोड हो रहा है…', 'Loading ledger…']} />
+        ) : visible.length === 0 ? (
+          <div className={`${card} p-6 text-center text-sm text-muted`}>{t(['कोई लेनदेन नहीं मिला।', 'No transactions yet.'])}</div>
+        ) : groupedByDate.map(([dt, list]) => (
+          <div key={dt} className="space-y-1.5">
+            <div className="px-1 text-xs font-bold text-muted">{t(dateCopy(dt))}</div>
+            <div className={`${card} divide-y divide-line overflow-hidden`}>
+              {list.map(tx => {
+                const isCredit = tx.direction === 'credit'
+                return (
+                  <div key={tx.id} className={`flex items-start justify-between gap-3 p-3.5 ${tx.is_reversed ? 'opacity-55 line-through' : ''}`}>
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="rounded-md bg-soft px-2 py-0.5 text-[11px] font-bold text-primary">{typeLabel(tx.type)}</span>
+                        {tx.mode && <span className="text-[10px] font-bold uppercase text-muted">{tx.mode}</span>}
+                      </div>
+                      <div className="truncate font-bold text-ink">{tx.worker_name}</div>
+                      {tx.note && <div className="truncate text-xs text-muted">{tx.note}</div>}
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <div className={`text-base font-extrabold tabular-nums ${isCredit ? 'text-credit' : 'text-due'}`}>
+                        {isCredit ? '+' : '−'}{money(paiseToRupees(tx.amount_paise))}
+                      </div>
+                      {canRecord && tx.type !== 'opening' && tx.type !== 'reversal' && !tx.is_reversed && (
+                        <button type="button" onClick={() => { setReversingId(tx.id); setReason('') }} className="mt-1 text-[11px] font-bold text-due underline">
+                          {t(['उलटें', 'Reverse'])}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
         ))}
       </div>
 
-      <div className={`${card} overflow-x-auto`}>
+      {/* Desktop Ledger Table (PA-1 neutral chips + amount color rule) */}
+      <div className={`${card} hidden overflow-x-auto sm:block`}>
         {loading && txns.length === 0 ? (
           <PaisaCoinLoader en={en} label={['हिसाब लोड हो रहा है…', 'Loading ledger…']} />
         ) : visible.length === 0 ? (
@@ -647,6 +750,8 @@ export function SettlementSection({
 export function MoreSection({
   en,
   dark,
+  userName,
+  userPhone,
   orgName,
   role,
   sites,
@@ -661,6 +766,7 @@ export function MoreSection({
   onToggleLang,
   onOpenReports,
   onOpenSettlement,
+  onOpenWork,
   onCreateInvite,
   onSaveSettings,
   onCreateSite,
@@ -676,6 +782,8 @@ export function MoreSection({
 }: {
   en: boolean
   dark: boolean
+  userName?: string
+  userPhone?: string
   orgName: string
   role: 'owner' | 'munshi' | 'accountant'
   sites: SiteItem[]
@@ -690,6 +798,7 @@ export function MoreSection({
   onToggleLang: () => void
   onOpenReports: () => void
   onOpenSettlement: () => void
+  onOpenWork?: () => void
   onCreateInvite: (role: 'munshi' | 'accountant', siteIds: string[]) => Promise<{ code: string; whatsapp_message: string }>
   onSaveSettings: (patch: Partial<ApiOrgSettings>) => Promise<void>
   onCreateSite: (name: string, address?: string) => Promise<void>
@@ -775,34 +884,33 @@ export function MoreSection({
     : '')
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-[26px] leading-tight font-extrabold text-primary">
-            <Bilingual text={['सेटिंग्स और प्रबंधन', 'Settings & Manage']} en={en} inline />
-          </h1>
-          <p className="text-sm text-muted">{orgName} · <span className="font-bold uppercase text-primary">{role}</span></p>
-        </div>
-        <button type="button" onClick={onLogout} className="min-h-11 rounded-xl border border-due/40 px-4 text-sm font-bold text-due hover:bg-[#ffefed]">
-          {t(['लॉग आउट', 'Sign Out'])}
-        </button>
-      </div>
-
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-        <button type="button" onClick={onOpenReports} className={`${card} flex items-center gap-3 p-4 text-left hover:bg-soft`}><HomeIcon name="report" /><div><strong className="block text-primary">{t(['PDF रिपोर्ट', 'Reports & PDF'])}</strong><span className="text-xs text-muted">A4 & WhatsApp</span></div></button>
-        <button type="button" onClick={onOpenSettlement} className={`${card} flex items-center gap-3 p-4 text-left hover:bg-soft`}><HomeIcon name="paisa" /><div><strong className="block text-primary">{t(['हिसाब बंद', 'Settlement'])}</strong><span className="text-xs text-muted">Close & Lock</span></div></button>
-        <button type="button" onClick={() => void openArchiveList()} className={`${card} flex items-center gap-3 p-4 text-left hover:bg-soft`}>
-          <ArchiveIcon />
-          <div className="min-w-0 flex-1">
-            <strong className="flex items-center gap-1.5 text-primary">
-              <span>{t(['आर्काइव सूची', 'Archived List'])}</span>
-              {archivedWorkers.length > 0 && <span className="rounded-full bg-[#fff1df] px-1.5 py-0.5 text-[11px] font-extrabold text-[#805100]">{archivedWorkers.length}</span>}
-            </strong>
-            <span className="text-xs text-muted">{t(['हटाए गए मज़दूर वापस जोड़ें', 'Restore archived workers'])}</span>
+    <div className="space-y-4">
+      {/* MO-1: Profile Card at Top (Logout moved to bottom!) */}
+      <section className={`${card} flex flex-wrap items-center justify-between gap-3 p-4`}>
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="grid size-12 shrink-0 place-items-center rounded-full bg-navy text-base font-extrabold text-white">
+            {(userName ?? orgName).slice(0, 2).toUpperCase()}
+          </span>
+          <div className="min-w-0">
+            <h1 className="truncate text-lg font-extrabold text-primary">{userName ?? orgName}</h1>
+            <p className="truncate text-xs text-muted">{orgName} · <span className="font-bold uppercase text-primary">{role}</span>{userPhone ? ` · ${userPhone}` : ''}</p>
           </div>
-        </button>
-        <button type="button" onClick={onToggleLang} className={`${card} flex items-center gap-3 p-4 text-left hover:bg-soft`}><span className="font-extrabold text-primary">HI/EN</span><div><strong className="block text-primary">{t(['भाषा बदलें', 'Switch Language'])}</strong><span className="text-xs text-muted">{en ? 'English → हिंदी' : 'हिंदी → English'}</span></div></button>
-        <button type="button" onClick={onToggleDark} className={`${card} flex items-center gap-3 p-4 text-left hover:bg-soft`}><span className="font-extrabold text-primary">{dark ? '☀' : '☾'}</span><div><strong className="block text-primary">{dark ? t(['लाइट मोड', 'Light Mode']) : t(['डार्क मोड', 'Dark Mode'])}</strong><span className="text-xs text-muted">Appearance</span></div></button>
+        </div>
+        {/* MO-2: Clean HI | EN Segmented Control */}
+        <div className="flex rounded-xl border border-line bg-paper p-1 text-xs font-extrabold">
+          <button type="button" onClick={() => en && onToggleLang()} className={`min-h-9 rounded-lg px-3 ${!en ? 'bg-navy text-white' : 'text-muted'}`}>हिंदी</button>
+          <button type="button" onClick={() => !en && onToggleLang()} className={`min-h-9 rounded-lg px-3 ${en ? 'bg-navy text-white' : 'text-muted'}`}>English</button>
+        </div>
+      </section>
+
+      {/* MO-1 / WR-3: Compact 2-col Mobile Shortcut Grid (zero tall stack!) */}
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        <button type="button" onClick={onOpenReports} className={`${card} flex min-h-16 items-center gap-2.5 p-3 text-left hover:bg-soft`}><HomeIcon name="report" size={20} /><strong className="text-sm text-primary">{t(['रिपोर्ट', 'Reports'])}</strong></button>
+        <button type="button" onClick={onOpenSettlement} className={`${card} flex min-h-16 items-center gap-2.5 p-3 text-left hover:bg-soft`}><HomeIcon name="paisa" size={20} /><strong className="text-sm text-primary">{t(['हिसाब बंद', 'Settlement'])}</strong></button>
+        {onOpenWork && (
+          <button type="button" onClick={onOpenWork} className={`${card} flex min-h-16 items-center gap-2.5 p-3 text-left hover:bg-soft`}><HomeIcon name="worker" size={20} /><strong className="text-sm text-primary">{t(['काम (ठेका)', 'Work Log'])}</strong></button>
+        )}
+        <button type="button" onClick={onToggleDark} className={`${card} flex min-h-16 items-center gap-2.5 p-3 text-left hover:bg-soft`}><span className="text-lg font-extrabold text-primary">{dark ? '☀' : '☾'}</span><strong className="text-sm text-primary">{dark ? t(['लाइट मोड', 'Light']) : t(['डार्क मोड', 'Dark'])}</strong></button>
       </div>
 
       {/* Archived Workers List + Unarchive */}
@@ -914,15 +1022,15 @@ export function MoreSection({
         <section className={`${card} space-y-3 p-5`}>
           <h2 className="text-lg font-bold text-primary">{t(['बिज़नेस नियम और साइट्स', 'Business Rules & Sites'])}</h2>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <label className="grid gap-1 text-sm font-semibold">OT Multiplier<input className={field} type="number" step="0.5" min="1" max="4" value={otMult} onChange={e => setOtMult(e.target.value)} disabled={!canManage} /></label>
-            <label className="grid gap-1 text-sm font-semibold">Monthly Divisor
+            <label className="grid gap-1 text-sm font-semibold">{t(['OT गुणांक (× दर)', 'OT Multiplier (× rate)'])}<input className={field} type="number" step="0.5" min="1" max="4" value={otMult} onChange={e => setOtMult(e.target.value)} disabled={!canManage} /></label>
+            <label className="grid gap-1 text-sm font-semibold">{t(['मासिक भाग', 'Monthly Divisor'])}
               <select value={divisor} onChange={e => setDivisor(e.target.value as '26' | '30' | 'actual')} className="min-h-12" disabled={!canManage}>
                 <option value="26">26 days</option>
                 <option value="30">30 days</option>
                 <option value="actual">Actual month</option>
               </select>
             </label>
-            <label className="grid gap-1 text-sm font-semibold">Backdate Limit<input className={field} type="number" min="0" max="30" value={backdate} onChange={e => setBackdate(e.target.value)} disabled={!canManage} /></label>
+            <label className="grid gap-1 text-sm font-semibold">{t(['पुरानी तारीख सीमा (दिन)', 'Backdate Limit (days)'])}<input className={field} type="number" min="0" max="30" value={backdate} onChange={e => setBackdate(e.target.value)} disabled={!canManage} /></label>
           </div>
           {canManage && (
             <button type="button" onClick={() => void saveRules()} disabled={saving} className="min-h-10 rounded-xl bg-navy px-4 text-sm font-bold text-white hover:bg-[#294c78] disabled:opacity-50">
@@ -1019,6 +1127,17 @@ export function MoreSection({
             )}
           </div>
         </section>
+      </div>
+
+      {/* MO-1: Sign Out cleanly at the bottom */}
+      <div className="pt-2">
+        <button
+          type="button"
+          onClick={onLogout}
+          className="flex min-h-12 w-full items-center justify-center rounded-xl border border-due/40 bg-surface text-sm font-bold text-due hover:bg-[#ffefed]"
+        >
+          {t(['लॉग आउट', 'Sign Out'])}
+        </button>
       </div>
     </div>
   )
