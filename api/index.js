@@ -56,7 +56,7 @@ var require_env = __commonJS({
       runMigrationsOnStart: (process.env.RUN_MIGRATIONS_ON_START ?? "true").toLowerCase() === "true",
       jwtAccessSecret: process.env.JWT_ACCESS_SECRET && process.env.JWT_ACCESS_SECRET.length >= 16 ? process.env.JWT_ACCESS_SECRET : "hazribook-dev-only-jwt-secret-change-in-production-2026",
       jwtAccessTtlSeconds: Number(process.env.JWT_ACCESS_TTL_SECONDS ?? 900),
-      refreshTokenTtlDays: Number(process.env.REFRESH_TOKEN_TTL_DAYS ?? 30),
+      refreshTokenTtlDays: Number(process.env.REFRESH_TOKEN_TTL_DAYS ?? 1),
       googleClientId: (process.env.GOOGLE_CLIENT_ID ?? "").trim(),
       fieldEncryptionKey: process.env.FIELD_ENCRYPTION_KEY && process.env.FIELD_ENCRYPTION_KEY.length >= 16 ? process.env.FIELD_ENCRYPTION_KEY : "hazribook-dev-only-encryption-key-change-in-prod",
       rateLimitAuthPerMin: Number(process.env.RATE_LIMIT_AUTH_PER_MIN ?? 10),
@@ -1213,7 +1213,7 @@ var require_routes = __commonJS({
           }
           const newRawRefresh = (0, crypto_1.generateOpaqueToken)(48);
           const newRefreshId = (0, crypto_1.newId)();
-          const newExpiresAt = new Date(Date.now() + env_1.env.refreshTokenTtlDays * 24 * 60 * 60 * 1e3);
+          const newExpiresAt = new Date(tok.expires_at);
           await tx.query(`insert into refresh_tokens (id, user_id, org_id, device_id, token_hash, expires_at)
          values ($1, $2, $3, $4, $5, $6)`, [newRefreshId, tok.user_id, tok.org_id, tok.device_id, (0, crypto_1.sha256)(newRawRefresh), newExpiresAt.toISOString()]);
           await tx.query(`update refresh_tokens set revoked_at = now(), replaced_by_id = $1 where id = $2`, [newRefreshId, tok.id]);

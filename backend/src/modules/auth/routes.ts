@@ -661,7 +661,8 @@ router.post('/auth/refresh', validateBody(refreshSchema), async (req, res, next)
 
       const newRawRefresh = generateOpaqueToken(48);
       const newRefreshId = newId();
-      const newExpiresAt = new Date(Date.now() + env.refreshTokenTtlDays * 24 * 60 * 60 * 1000);
+      // Preserve the original 1-day session deadline (non-rolling) so the user must re-login the next day.
+      const newExpiresAt = new Date(tok.expires_at);
 
       await tx.query(
         `insert into refresh_tokens (id, user_id, org_id, device_id, token_hash, expires_at)

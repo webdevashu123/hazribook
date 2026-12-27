@@ -13,7 +13,7 @@ import { MoreSection, PaisaSection, SettlementSection, WorkersSection, WorkSecti
 import PdfTemplates from './PdfTemplates'
 import { WorkerForm } from './MobileOnboarding'
 import type { NewWorker } from './MobileOnboarding'
-import { apiFetch, clearTokens, flushOutbox, getAccessToken, getOutbox, todayIST } from './lib/api'
+import { apiFetch, clearTokens, flushOutbox, getAccessToken, getOutbox, isSessionExpired, todayIST } from './lib/api'
 import { formatDateDMY, mapApiWorker, monthBoundsOf, paiseToRupees, rupeesToPaise } from './lib/types'
 import type {
   ApiInvite,
@@ -223,10 +223,62 @@ export default function App() {
     return () => { window.removeEventListener('online', refresh); window.removeEventListener('offline', refresh) }
   }, [session, en])
 
-  // Check existing session on load
+  // Allow physical keyboard digits (0-9 / Backspace) on m-PIN lock screen without focusing a password input
+  useEffect(() => {
+    if (!pinLocked || !session || pinChecking) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return
+      if (/^\d$/.test(e.key)) {
+        setPinInput(prev => {
+          if (prev.length >= 4) return prev
+          const next = `${prev}${e.key}`
+          setPinError('')
+          if (next.length === 4) {
+            void (async () => {
+              setPinChecking(true)
+              try {
+                if (session.hasAppPin) {
+                  await apiFetch('/me/pin/verify', { method: 'POST', body: { pin: next } })
+                  setPinLocked(false)
+                  setPinInput('')
+                } else if (next === localStorage.getItem('hz_app_pin')) {
+                  setPinLocked(false)
+                  setPinInput('')
+                } else {
+                  setPinError(t(['गलत m-PIN', 'Wrong m-PIN']))
+                  setPinInput('')
+                }
+              } catch (err: any) {
+                setPinInput('')
+                setPinError(err?.status === 401 ? t(['गलत m-PIN', 'Wrong m-PIN']) : (err?.message ?? t(['जाँच नहीं हो पाई', 'Could not verify m-PIN'])))
+              } finally {
+                setPinChecking(false)
+              }
+            })()
+          }
+          return next
+        })
+      } else if (e.key === 'Backspace') {
+        setPinInput(prev => prev.slice(0, -1))
+        setPinError('')
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pinLocked, session, pinChecking, en])
+
+  // Check existing session on load (auto-logout cleanly on next day / after 24h)
   useEffect(() => {
     const boot = async () => {
       if (!getAccessToken()) {
+        setAuthLoading(false)
+        return
+      }
+      if (isSessionExpired()) {
+        clearTokens()
+        setSession(null)
+        setPinLocked(false)
         setAuthLoading(false)
         return
       }
@@ -253,6 +305,26 @@ export default function App() {
     }
     void boot()
   }, [])
+
+  // Enforce 1-day session expiry when app comes back to foreground next day
+  useEffect(() => {
+    if (!session) return
+    const checkExpiry = () => {
+      if (document.visibilityState === 'visible' && isSessionExpired()) {
+        clearTokens()
+        setPinLocked(false)
+        setPinInput('')
+        setPinError('')
+        setSession(null)
+      }
+    }
+    document.addEventListener('visibilitychange', checkExpiry)
+    const timer = window.setInterval(checkExpiry, 60_000)
+    return () => {
+      document.removeEventListener('visibilitychange', checkExpiry)
+      window.clearInterval(timer)
+    }
+  }, [session])
 
   // Load workspace bootstrap data after login
   const loadWorkspace = useCallback(async (preferredSiteId?: string | null) => {
@@ -679,8 +751,9 @@ export default function App() {
 
   if (pinLocked) {
     const legacyLocalPin = localStorage.getItem('hz_app_pin')
-    const unlockApp = async () => {
-      if (!/^\d{4}$/.test(pinInput)) {
+    const unlockApp = async (overridePin?: string) => {
+      const code = overridePin ?? pinInput
+      if (!/^\d{4}$/.test(code)) {
         setPinError(t(['4 अंकों का PIN डालें', 'Enter a 4-digit m-PIN']))
         return
       }
@@ -688,16 +761,18 @@ export default function App() {
       setPinChecking(true)
       try {
         if (session.hasAppPin) {
-          await apiFetch('/me/pin/verify', { method: 'POST', body: { pin: pinInput } })
+          await apiFetch('/me/pin/verify', { method: 'POST', body: { pin: code } })
           setPinLocked(false)
           setPinInput('')
-        } else if (pinInput === legacyLocalPin) {
+        } else if (code === legacyLocalPin) {
           setPinLocked(false)
           setPinInput('')
         } else {
           setPinError(t(['गलत m-PIN', 'Wrong m-PIN']))
+          setPinInput('')
         }
       } catch (err: any) {
+        setPinInput('')
         if (err?.status === 401) {
           setPinError(t(['गलत m-PIN', 'Wrong m-PIN']))
         } else if (err?.status === 429) {
@@ -709,28 +784,116 @@ export default function App() {
         setPinChecking(false)
       }
     }
+    const pushDigit = (d: string) => {
+      if (pinChecking || pinInput.length >= 4) return
+      const next = `${pinInput}${d}`
+      setPinInput(next)
+      setPinError('')
+      if (next.length === 4) {
+        void unlockApp(next)
+      }
+    }
+    const popDigit = () => {
+      if (pinChecking) return
+      setPinInput(p => p.slice(0, -1))
+      setPinError('')
+    }
     return (
       <div data-theme={dark ? 'dark' : 'light'} className="grid min-h-screen place-items-center bg-navy p-4 text-white">
-        <form
-          onSubmit={e => { e.preventDefault(); void unlockApp() }}
-          className="w-full max-w-xs space-y-4 rounded-2xl bg-surface p-6 text-center text-ink shadow-card"
+        <div
+          role="dialog"
+          aria-label={t(['4-अंक m-PIN लॉक', '4-digit m-PIN lock'])}
+          className="w-full max-w-xs space-y-5 rounded-3xl bg-surface p-6 text-center text-ink shadow-card"
         >
-          <h1 className="text-xl font-extrabold text-primary">{t(['4-अंक m-PIN डालें', 'Enter 4-digit m-PIN'])}</h1>
-          <p className="text-xs text-muted">{session.user.name} · {session.orgName}</p>
+          <div className="space-y-1">
+            <h1 className="text-xl font-extrabold text-primary">{t(['4-अंक m-PIN डालें', 'Enter 4-digit m-PIN'])}</h1>
+            <p className="text-xs text-muted">{session.user.name} · {session.orgName}</p>
+          </div>
+
+          {/* 4-dot visual PIN indicator (NO type="password" input so Google never shows Save Password popup!) */}
+          <div className="flex justify-center gap-3.5 py-1" aria-live="polite" aria-label={`${pinInput.length} of 4 digits entered`}>
+            {[0, 1, 2, 3].map(i => {
+              const filled = i < pinInput.length
+              return (
+                <span
+                  key={i}
+                  className={`size-4 rounded-full border-2 transition-all duration-150 ${
+                    filled ? 'scale-110 border-navy bg-navy' : 'border-line bg-paper'
+                  }`}
+                />
+              )
+            })}
+          </div>
+
+          {/* Hidden-free keyboard capture using type="text" (ignored by password managers) */}
           <input
-            type="password"
+            type="text"
+            name="hz_pin_code"
             inputMode="numeric"
-            maxLength={4}
-            autoFocus
+            autoComplete="off"
+            data-lpignore="true"
+            data-1p-ignore="true"
+            aria-hidden="true"
+            tabIndex={-1}
             value={pinInput}
-            onChange={e => { setPinInput(e.target.value.replace(/\D/g, '')); setPinError('') }}
-            className={`${field} text-center text-2xl tracking-[0.5em] font-extrabold`}
+            onChange={e => {
+              const cleaned = e.target.value.replace(/\D/g, '').slice(0, 4)
+              setPinInput(cleaned)
+              setPinError('')
+              if (cleaned.length === 4) void unlockApp(cleaned)
+            }}
+            className="sr-only"
           />
+
           {pinError && <p role="alert" className="text-sm font-semibold text-due">{pinError}</p>}
-          <Action type="submit" disabled={pinChecking || pinInput.length !== 4}>
-            {pinChecking && <ActionSpinner />}
-            {t(pinChecking ? ['जाँच हो रही है…', 'Checking…'] : ['खोलें', 'Unlock'])}
-          </Action>
+
+          {/* Touch-friendly numeric keypad (instant banking-style unlock on 4th digit) */}
+          <div className="grid grid-cols-3 gap-2.5">
+            {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map(d => (
+              <button
+                key={d}
+                type="button"
+                disabled={pinChecking}
+                onClick={() => pushDigit(d)}
+                className="min-h-13 rounded-2xl border border-line bg-paper text-xl font-extrabold text-primary transition hover:bg-soft active:scale-95 disabled:opacity-50"
+              >
+                {d}
+              </button>
+            ))}
+            <button
+              type="button"
+              disabled={pinChecking || pinInput.length === 0}
+              onClick={() => { setPinInput(''); setPinError('') }}
+              className="min-h-13 rounded-2xl border border-line bg-surface text-xs font-bold text-muted transition hover:bg-soft active:scale-95 disabled:opacity-40"
+            >
+              {t(['साफ़', 'Clear'])}
+            </button>
+            <button
+              type="button"
+              disabled={pinChecking}
+              onClick={() => pushDigit('0')}
+              className="min-h-13 rounded-2xl border border-line bg-paper text-xl font-extrabold text-primary transition hover:bg-soft active:scale-95 disabled:opacity-50"
+            >
+              0
+            </button>
+            <button
+              type="button"
+              disabled={pinChecking || pinInput.length === 0}
+              onClick={popDigit}
+              aria-label={t(['अंक मिटाएँ', 'Delete digit'])}
+              className="min-h-13 rounded-2xl border border-line bg-surface text-lg font-bold text-primary transition hover:bg-soft active:scale-95 disabled:opacity-40"
+            >
+              ⌫
+            </button>
+          </div>
+
+          {pinChecking && (
+            <div className="flex items-center justify-center gap-2 text-xs font-bold text-primary">
+              <ActionSpinner />
+              <span>{t(['जाँच हो रही है…', 'Checking…'])}</span>
+            </div>
+          )}
+
           <button
             type="button"
             onClick={() => {
@@ -748,7 +911,7 @@ export default function App() {
               ? t(['PIN भूल गए? लॉग आउट करें', 'Forgot m-PIN? Sign out'])
               : t(['PIN हटाएँ', 'Reset device PIN'])}
           </button>
-        </form>
+        </div>
       </div>
     )
   }

@@ -81,7 +81,7 @@ export default function AuthGate({
   }, [inviteCode, mode, en])
 
   const finishAuth = async (access: string, refresh: string) => {
-    setTokens(access, refresh)
+    setTokens(access, refresh, true)
     const me = await apiFetch<any>('/me')
     const currentOrg = me.organizations?.find((o: any) => o.id === me.current_org_id)
     onAuthenticated({
@@ -291,6 +291,7 @@ export default function AuthGate({
                     value={inviteCode}
                     onChange={e => setInviteCode(e.target.value.toUpperCase())}
                     placeholder="GV9K4P"
+                    autoComplete="one-time-code"
                     maxLength={8}
                     required
                   />
@@ -333,7 +334,7 @@ export default function AuthGate({
                 </label>
                 <label className="grid gap-1 text-sm font-semibold">
                   {t(['रिकवरी कोड (XXXX-XXXX)', 'Recovery Code (XXXX-XXXX)'])}
-                  <input className={`${field} uppercase tracking-[0.14em] font-extrabold`} value={recoveryCode} onChange={e => setRecoveryCode(e.target.value.toUpperCase())} placeholder="AB23-CD45" required />
+                  <input className={`${field} uppercase tracking-[0.14em] font-extrabold`} value={recoveryCode} onChange={e => setRecoveryCode(e.target.value.toUpperCase())} placeholder="AB23-CD45" autoComplete="one-time-code" required />
                 </label>
               </>
             )}

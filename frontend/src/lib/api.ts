@@ -7,7 +7,10 @@
 
 const TOKEN_KEY = 'hz_access_token'
 const REFRESH_KEY = 'hz_refresh_token'
+const SESSION_DAY_KEY = 'hz_login_day'
+const SESSION_EXP_KEY = 'hz_session_expires_at'
 const OUTBOX_KEY = 'hz_offline_outbox'
+const ONE_DAY_MS = 24 * 60 * 60 * 1000
 const BASE_URL = ((import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '').replace(/\/$/, '')
 
 export interface OutboxOp {
@@ -39,14 +42,29 @@ export class ApiClientError extends Error {
 export const getAccessToken = () => localStorage.getItem(TOKEN_KEY)
 export const getRefreshToken = () => localStorage.getItem(REFRESH_KEY)
 
-export function setTokens(access: string, refresh: string) {
+export function isSessionExpired(): boolean {
+  const loginDay = localStorage.getItem(SESSION_DAY_KEY)
+  const expRaw = localStorage.getItem(SESSION_EXP_KEY)
+  if (!loginDay || !expRaw) return false
+  if (loginDay !== todayIST()) return true
+  const expMs = Number(expRaw)
+  return Number.isFinite(expMs) && Date.now() > expMs
+}
+
+export function setTokens(access: string, refresh: string, isNewLogin = false) {
   localStorage.setItem(TOKEN_KEY, access)
   localStorage.setItem(REFRESH_KEY, refresh)
+  if (isNewLogin || !localStorage.getItem(SESSION_DAY_KEY) || !localStorage.getItem(SESSION_EXP_KEY)) {
+    localStorage.setItem(SESSION_DAY_KEY, todayIST())
+    localStorage.setItem(SESSION_EXP_KEY, String(Date.now() + ONE_DAY_MS))
+  }
 }
 
 export function clearTokens() {
   localStorage.removeItem(TOKEN_KEY)
   localStorage.removeItem(REFRESH_KEY)
+  localStorage.removeItem(SESSION_DAY_KEY)
+  localStorage.removeItem(SESSION_EXP_KEY)
 }
 
 export function getOutbox(): OutboxOp[] {
@@ -86,6 +104,10 @@ export function getActiveApiCount() {
 }
 
 async function tryRefreshToken(): Promise<boolean> {
+  if (isSessionExpired()) {
+    clearTokens()
+    return false
+  }
   const refresh = getRefreshToken()
   if (!refresh) return false
   if (!refreshingPromise) {
@@ -101,7 +123,7 @@ async function tryRefreshToken(): Promise<boolean> {
           return false
         }
         const data = await res.json()
-        setTokens(data.access_token, data.refresh_token)
+        setTokens(data.access_token, data.refresh_token, false)
         return true
       } catch {
         return false

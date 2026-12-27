@@ -24,7 +24,7 @@ export const env = {
       ? process.env.JWT_ACCESS_SECRET
       : 'hazribook-dev-only-jwt-secret-change-in-production-2026',
   jwtAccessTtlSeconds: Number(process.env.JWT_ACCESS_TTL_SECONDS ?? 900),
-  refreshTokenTtlDays: Number(process.env.REFRESH_TOKEN_TTL_DAYS ?? 30),
+  refreshTokenTtlDays: Number(process.env.REFRESH_TOKEN_TTL_DAYS ?? 1),
 
   googleClientId: (process.env.GOOGLE_CLIENT_ID ?? '').trim(),
   fieldEncryptionKey:
