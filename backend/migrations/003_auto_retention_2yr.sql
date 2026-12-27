@@ -104,4 +104,13 @@ begin
 end;
 $$;
 
-revoke all on function public.purge_old_records(interval) from public, anon, authenticated;
+revoke all on function public.purge_old_records(interval) from public;
+do $$
+begin
+  if exists (select 1 from pg_roles where rolname = 'anon') then
+    execute 'revoke all on function public.purge_old_records(interval) from anon';
+  end if;
+  if exists (select 1 from pg_roles where rolname = 'authenticated') then
+    execute 'revoke all on function public.purge_old_records(interval) from authenticated';
+  end if;
+end $$;

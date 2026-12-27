@@ -3,11 +3,13 @@ import { z } from 'zod';
 import { getDb, type DbExecutor } from '../../db/client';
 import { env } from '../../config/env';
 import {
+  dummyPasswordVerify,
   generateOpaqueToken,
-  hashPassword,
+  generateRecoveryCodeUniform,
+  hashPasswordAsync,
   newId,
   sha256,
-  verifyPassword,
+  verifyPasswordAsync,
 } from '../../lib/crypto';
 import { signAccessToken } from '../../lib/jwt';
 import { normalizeIndianPhone } from '../../lib/phone';
@@ -15,19 +17,36 @@ import { AppError } from '../../lib/errors';
 import { validateBody } from '../../middleware/validate';
 import { requireAuth } from '../../middleware/auth';
 import { getPermissions, type UserRole } from '../../lib/rbac';
-import { SlidingWindowRateLimiter, rateLimitMiddleware } from '../../lib/rateLimit';
+import { dbRateLimitMiddleware } from '../../lib/rateLimit';
 
 const router = Router();
 
-const authLimiter = new SlidingWindowRateLimiter(env.rateLimitAuthPerMin, 60_000);
-const authRateLimit = rateLimitMiddleware(authLimiter, (req) => `auth:${req.ip ?? 'unknown'}`);
+const authRateLimit = dbRateLimitMiddleware({
+  name: 'auth',
+  maxRequests: env.rateLimitAuthPerMin,
+  windowMs: 60_000,
+  keyFn: (req) => req.ip ?? 'unknown',
+});
+
+const pinRateLimit = dbRateLimitMiddleware({
+  name: 'pin',
+  maxRequests: 8,
+  windowMs: 60_000,
+  keyFn: (req) => req.auth?.userId ?? req.ip ?? 'unknown',
+});
+
+function lockoutMinutesForFailures(fails: number): number {
+  if (fails >= 15) return 24 * 60;
+  if (fails >= 10) return 60;
+  return 15;
+}
 
 const registerSchema = z
   .object({
     name: z.string().trim().min(1).max(100),
     email: z.string().trim().email().optional(),
     phone: z.string().trim().optional(),
-    password: z.string().min(6, 'Password must be at least 6 characters').max(128),
+    password: z.string().min(8, 'Password must be at least 8 characters').max(128),
     org_name: z.string().trim().min(1).max(120).optional(),
     language: z.enum(['hi', 'en', 'hinglish']).default('hi'),
     device_name: z.string().trim().max(100).optional(),
@@ -62,7 +81,7 @@ const joinInviteSchema = z
     name: z.string().trim().min(1).max(100),
     email: z.string().trim().email().optional(),
     phone: z.string().trim().optional(),
-    password: z.string().min(6).max(128),
+    password: z.string().min(8, 'Password must be at least 8 characters').max(128),
     device_name: z.string().trim().max(100).optional(),
     platform: z.enum(['android', 'ios', 'web']).default('android'),
     app_version: z.string().trim().max(32).optional(),
@@ -84,6 +103,21 @@ const appPinSchema = z.object({
   pin: z.string().trim().regex(/^\d{4}$/, 'm-PIN must be exactly 4 digits'),
 });
 
+const setAppPinSchema = z.object({
+  pin: z.string().trim().regex(/^\d{4}$/, 'm-PIN must be exactly 4 digits'),
+  current_password: z.string().min(1).optional(),
+  current_pin: z.string().trim().regex(/^\d{4}$/).optional(),
+});
+
+const deleteAppPinSchema = z.object({
+  current_password: z.string().min(1).optional(),
+  current_pin: z.string().trim().regex(/^\d{4}$/).optional(),
+}).optional();
+
+const recoveryGenSchema = z.object({
+  current_password: z.string().min(1).optional(),
+}).optional();
+
 const preferencesSchema = z.object({
   lang: z.enum(['hi', 'en', 'hinglish']).optional(),
 });
@@ -91,12 +125,12 @@ const preferencesSchema = z.object({
 const resetWithCodeSchema = z.object({
   identifier: z.string().trim().min(3),
   code: z.string().trim().min(6).max(20),
-  new_password: z.string().min(6, 'Password must be at least 6 characters').max(128),
+  new_password: z.string().min(8, 'Password must be at least 8 characters').max(128),
 });
 
 const changePasswordSchema = z.object({
   current_password: z.string().min(1),
-  new_password: z.string().min(6, 'Password must be at least 6 characters').max(128),
+  new_password: z.string().min(8, 'Password must be at least 8 characters').max(128),
 });
 
 let recoveryTablesReady = false;
@@ -107,30 +141,28 @@ async function ensureRecoveryTables(db: ReturnType<typeof getDb>) {
       id uuid primary key,
       user_id uuid not null references users(id) on delete cascade,
       code_hash text not null,
+      code_lookup text,
       used_at timestamptz,
       created_at timestamptz not null default now()
     );
+    alter table recovery_codes add column if not exists code_lookup text;
     create table if not exists password_resets (
       id uuid primary key,
       user_id uuid not null references users(id) on delete cascade,
       code_hash text not null,
+      code_lookup text,
       expires_at timestamptz not null,
       created_by uuid references users(id),
       used_at timestamptz,
       created_at timestamptz not null default now()
     );
+    alter table password_resets add column if not exists code_lookup text;
   `);
   recoveryTablesReady = true;
 }
 
 function generateRecoveryCode(): string {
-  const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-  const bytes = generateOpaqueToken(12);
-  let out = '';
-  for (let i = 0; i < 8; i++) {
-    out += alphabet[bytes.charCodeAt(i % bytes.length) % alphabet.length];
-  }
-  return `${out.slice(0, 4)}-${out.slice(4, 8)}`;
+  return generateRecoveryCodeUniform();
 }
 
 async function seedDefaultWorkTypes(tx: DbExecutor, orgId: string, userId: string) {
@@ -210,7 +242,7 @@ router.post('/auth/register', authRateLimit, validateBody(registerSchema), async
     const body = req.body as z.infer<typeof registerSchema>;
     const email = body.email ? body.email.toLowerCase() : null;
     const phoneE164 = body.phone ? normalizeIndianPhone(body.phone) : null;
-    const passwordHash = hashPassword(body.password);
+    const passwordHash = await hashPasswordAsync(body.password);
 
     const db = getDb();
     const result = await db.transaction(async (tx) => {
@@ -318,6 +350,7 @@ router.post('/auth/login', authRateLimit, validateBody(loginSchema), async (req,
 
       const user = userRes.rows[0];
       if (!user) {
+        await dummyPasswordVerify(body.password);
         throw AppError.unauthorized('INVALID_CREDENTIALS', 'Invalid email/mobile or password.');
       }
 
@@ -332,12 +365,15 @@ router.post('/auth/login', authRateLimit, validateBody(loginSchema), async (req,
         );
       }
 
-      if (!verifyPassword(body.password, user.password_hash)) {
+      if (!(await verifyPasswordAsync(body.password, user.password_hash))) {
         const fails = (user.failed_login_count ?? 0) + 1;
-        const lockUntil = fails >= 5 ? new Date(Date.now() + 15 * 60_000).toISOString() : null;
+        const lockUntil =
+          fails >= 5
+            ? new Date(Date.now() + lockoutMinutesForFailures(fails) * 60_000).toISOString()
+            : null;
         await tx.query(
           `update users set failed_login_count = $1, locked_until = $2, updated_at = now() where id = $3`,
-          [fails >= 5 ? 0 : fails, lockUntil, user.id]
+          [fails, lockUntil, user.id]
         );
         throw AppError.unauthorized('INVALID_CREDENTIALS', 'Invalid email/mobile or password.');
       }
@@ -403,9 +439,13 @@ router.post('/auth/login', authRateLimit, validateBody(loginSchema), async (req,
  */
 router.post('/auth/google', authRateLimit, validateBody(googleSchema), async (req, res, next) => {
   try {
+    if (!env.googleClientId) {
+      throw new AppError(503, 'GOOGLE_AUTH_DISABLED', 'Google Sign-In is not configured on this server.');
+    }
     const body = req.body as z.infer<typeof googleSchema>;
     const verifyResp = await fetch(
-      `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(body.id_token)}`
+      `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(body.id_token)}`,
+      { signal: AbortSignal.timeout(10_000) }
     );
     if (!verifyResp.ok) {
       throw AppError.unauthorized('INVALID_GOOGLE_TOKEN', 'Google sign-in token could not be verified.');
@@ -416,18 +456,37 @@ router.post('/auth/google', authRateLimit, validateBody(googleSchema), async (re
       email_verified?: string;
       name?: string;
       aud?: string;
+      iss?: string;
+      exp?: string;
     };
-    if (!claims.sub || !claims.email || claims.email_verified !== 'true') {
-      throw AppError.unauthorized('INVALID_GOOGLE_TOKEN', 'Google account email must be verified.');
+    const validIss =
+      claims.iss === 'accounts.google.com' || claims.iss === 'https://accounts.google.com';
+    const expSec = Number(claims.exp ?? 0);
+    if (
+      !claims.sub ||
+      !claims.email ||
+      claims.email_verified !== 'true' ||
+      !validIss ||
+      !Number.isFinite(expSec) ||
+      expSec * 1000 < Date.now()
+    ) {
+      throw AppError.unauthorized('INVALID_GOOGLE_TOKEN', 'Google account token is invalid or expired.');
     }
-    if (env.googleClientId && claims.aud !== env.googleClientId) {
+    if (claims.aud !== env.googleClientId) {
       throw AppError.unauthorized('INVALID_GOOGLE_AUD', 'Google token audience mismatch.');
     }
 
     const db = getDb();
     const result = await db.transaction(async (tx) => {
-      let userRes = await tx.query<{ id: string; name: string; email: string | null; preferred_language: string }>(
-        `select id, name, email, preferred_language from users
+      const userRes = await tx.query<{
+        id: string;
+        name: string;
+        email: string | null;
+        google_sub: string | null;
+        password_hash: string | null;
+        preferred_language: string;
+      }>(
+        `select id, name, email, google_sub, password_hash, preferred_language from users
          where (google_sub = $1 or lower(email) = $2) and deleted_at is null
          limit 1`,
         [claims.sub, claims.email!.toLowerCase()]
@@ -462,12 +521,22 @@ router.post('/auth/google', authRateLimit, validateBody(googleSchema), async (re
         );
         await seedDefaultWorkTypes(tx, orgId, userId);
       } else {
-        userId = userRes.rows[0].id;
-        userName = userRes.rows[0].name;
+        const existingUser = userRes.rows[0];
+        // SEC-03: Block silent pre-account takeover! Do not auto-link a Google sub onto an unverified password account.
+        if (!existingUser.google_sub && existingUser.password_hash) {
+          throw AppError.conflict(
+            'ACCOUNT_EXISTS_WITH_PASSWORD',
+            'This email is already registered with a password. Please sign in using your password.'
+          );
+        }
+        if (existingUser.google_sub && existingUser.google_sub !== claims.sub) {
+          throw AppError.unauthorized('INVALID_GOOGLE_TOKEN', 'Google account mismatch.');
+        }
+        userId = existingUser.id;
+        userName = existingUser.name;
         await tx.query(
-          `update users set google_sub = coalesce(google_sub, $1), last_login_at = now(), updated_at = now()
-           where id = $2`,
-          [claims.sub, userId]
+          `update users set last_login_at = now(), updated_at = now() where id = $1`,
+          [userId]
         );
 
         const memRes = await tx.query<{ org_id: string; org_name: string; role: UserRole }>(
@@ -560,10 +629,11 @@ router.post('/auth/join-invite', authRateLimit, validateBody(joinInviteSchema), 
       }
 
       const userId = newId();
+      const pwHash = await hashPasswordAsync(body.password);
       await tx.query(
         `insert into users (id, name, email, phone_e164, password_hash, last_login_at)
          values ($1, $2, $3, $4, $5, now())`,
-        [userId, body.name, email, phoneE164, hashPassword(body.password)]
+        [userId, body.name, email, phoneE164, pwHash]
       );
 
       await tx.query(
@@ -614,7 +684,7 @@ router.post('/auth/join-invite', authRateLimit, validateBody(joinInviteSchema), 
  * POST /api/v1/auth/refresh
  * Rotates the refresh token on every use (PRD Section 12).
  */
-router.post('/auth/refresh', validateBody(refreshSchema), async (req, res, next) => {
+router.post('/auth/refresh', authRateLimit, validateBody(refreshSchema), async (req, res, next) => {
   try {
     const { refresh_token } = req.body as z.infer<typeof refreshSchema>;
     const tokenHash = sha256(refresh_token);
@@ -781,14 +851,39 @@ router.get('/me', requireAuth, async (req, res, next) => {
   }
 });
 
-/** PUT /api/v1/me/pin — set or update server-synced 4-digit m-PIN (scrypt hashed) */
-router.put('/me/pin', requireAuth, validateBody(appPinSchema), async (req, res, next) => {
+/** PUT /api/v1/me/pin — set or update server-synced 4-digit m-PIN (scrypt hashed, re-auth required — SEC-09) */
+router.put('/me/pin', requireAuth, pinRateLimit, validateBody(setAppPinSchema), async (req, res, next) => {
   try {
-    const { pin } = req.body as z.infer<typeof appPinSchema>;
-    const pinHash = hashPassword(pin);
+    const { pin, current_password, current_pin } = req.body as z.infer<typeof setAppPinSchema>;
     const db = getDb();
+    const uRes = await db.query<{ password_hash: string | null; app_pin_hash: string | null }>(
+      `select password_hash, app_pin_hash from users where id = $1 and deleted_at is null`,
+      [req.auth!.userId]
+    );
+    const u = uRes.rows[0];
+    if (!u) throw AppError.unauthorized('USER_NOT_FOUND', 'User not found.');
+
+    // Require re-authentication via current password OR current m-PIN
+    let verified = false;
+    if (current_password && u.password_hash) {
+      verified = await verifyPasswordAsync(current_password, u.password_hash);
+    } else if (current_pin && u.app_pin_hash) {
+      verified = await verifyPasswordAsync(current_pin, u.app_pin_hash);
+    } else if (!u.password_hash && !u.app_pin_hash) {
+      // Google-only user setting their first m-PIN
+      verified = true;
+    }
+    if (!verified) {
+      throw AppError.unauthorized(
+        'REAUTH_REQUIRED',
+        'Please confirm your current password (or current m-PIN) to update m-PIN.'
+      );
+    }
+
+    const pinHash = await hashPasswordAsync(pin);
     await db.query(
-      `update users set app_pin_hash = $1, updated_at = now() where id = $2 and deleted_at is null`,
+      `update users set app_pin_hash = $1, failed_pin_count = 0, pin_locked_until = null, updated_at = now()
+       where id = $2 and deleted_at is null`,
       [pinHash, req.auth!.userId]
     );
     res.json({ ok: true, has_app_pin: true });
@@ -797,35 +892,92 @@ router.put('/me/pin', requireAuth, validateBody(appPinSchema), async (req, res, 
   }
 });
 
-/** POST /api/v1/me/pin/verify — verify 4-digit m-PIN against server hash */
-router.post('/me/pin/verify', requireAuth, authRateLimit, validateBody(appPinSchema), async (req, res, next) => {
+/** POST /api/v1/me/pin/verify — verify 4-digit m-PIN with DB-backed brute-force lockout (SEC-09) */
+router.post('/me/pin/verify', requireAuth, pinRateLimit, validateBody(appPinSchema), async (req, res, next) => {
   try {
     const { pin } = req.body as z.infer<typeof appPinSchema>;
     const db = getDb();
-    const userRes = await db.query<{ app_pin_hash: string | null }>(
-      `select app_pin_hash from users where id = $1 and deleted_at is null`,
+    const userRes = await db.query<{
+      app_pin_hash: string | null;
+      failed_pin_count: number;
+      pin_locked_until: string | null;
+    }>(
+      `select app_pin_hash, failed_pin_count, pin_locked_until from users where id = $1 and deleted_at is null`,
       [req.auth!.userId]
     );
-    const hash = userRes.rows[0]?.app_pin_hash;
-    if (!hash) {
+    const user = userRes.rows[0];
+    if (!user?.app_pin_hash) {
       res.json({ ok: true, has_app_pin: false });
       return;
     }
-    if (!verifyPassword(pin, hash)) {
+    if (user.pin_locked_until && new Date(user.pin_locked_until).getTime() > Date.now()) {
+      const minsLeft = Math.max(
+        1,
+        Math.ceil((new Date(user.pin_locked_until).getTime() - Date.now()) / 60_000)
+      );
+      throw AppError.tooManyRequests(
+        'PIN_LOCKED',
+        `Too many wrong m-PIN attempts. Locked for ${minsLeft} more minute(s).`
+      );
+    }
+    if (!(await verifyPasswordAsync(pin, user.app_pin_hash))) {
+      const fails = Number(user.failed_pin_count ?? 0) + 1;
+      const lockUntil =
+        fails >= 5
+          ? new Date(Date.now() + lockoutMinutesForFailures(fails) * 60_000).toISOString()
+          : null;
+      await db.query(
+        `update users set failed_pin_count = $1, pin_locked_until = $2, updated_at = now() where id = $3`,
+        [fails, lockUntil, req.auth!.userId]
+      );
+      if (fails >= 10) {
+        // Force re-login after 10 wrong PIN guesses
+        await db.query(
+          `update refresh_tokens set revoked_at = now() where user_id = $1 and revoked_at is null`,
+          [req.auth!.userId]
+        );
+      }
       throw AppError.unauthorized('INVALID_PIN', 'Wrong m-PIN');
     }
+    await db.query(
+      `update users set failed_pin_count = 0, pin_locked_until = null where id = $1`,
+      [req.auth!.userId]
+    );
     res.json({ ok: true, has_app_pin: true });
   } catch (err) {
     next(err);
   }
 });
 
-/** DELETE /api/v1/me/pin — disable server-synced 4-digit m-PIN */
-router.delete('/me/pin', requireAuth, async (req, res, next) => {
+/** DELETE /api/v1/me/pin — disable server-synced 4-digit m-PIN (re-auth required — SEC-09) */
+router.delete('/me/pin', requireAuth, pinRateLimit, async (req, res, next) => {
   try {
+    const parsed = deleteAppPinSchema.safeParse(req.body);
+    const body = parsed.success ? parsed.data : undefined;
     const db = getDb();
+    const uRes = await db.query<{ password_hash: string | null; app_pin_hash: string | null }>(
+      `select password_hash, app_pin_hash from users where id = $1 and deleted_at is null`,
+      [req.auth!.userId]
+    );
+    const u = uRes.rows[0];
+    if (!u) throw AppError.unauthorized('USER_NOT_FOUND', 'User not found.');
+    if (u.app_pin_hash) {
+      let verified = false;
+      if (body?.current_password && u.password_hash) {
+        verified = await verifyPasswordAsync(body.current_password, u.password_hash);
+      } else if (body?.current_pin) {
+        verified = await verifyPasswordAsync(body.current_pin, u.app_pin_hash);
+      }
+      if (!verified) {
+        throw AppError.unauthorized(
+          'REAUTH_REQUIRED',
+          'Please confirm your current password or m-PIN to disable m-PIN.'
+        );
+      }
+    }
     await db.query(
-      `update users set app_pin_hash = null, updated_at = now() where id = $1 and deleted_at is null`,
+      `update users set app_pin_hash = null, failed_pin_count = 0, pin_locked_until = null, updated_at = now()
+       where id = $1 and deleted_at is null`,
       [req.auth!.userId]
     );
     res.json({ ok: true, has_app_pin: false });
@@ -876,11 +1028,28 @@ router.get('/invites/:code/preview', authRateLimit, async (req, res, next) => {
   }
 });
 
-/** POST /api/v1/auth/recovery-codes/generate (B1: 10 one-time scrypt-hashed recovery codes, NO OTP) */
-router.post('/auth/recovery-codes/generate', requireAuth, async (req, res, next) => {
+/** POST /api/v1/auth/recovery-codes/generate (B1: 10 one-time scrypt-hashed recovery codes with SHA-256 lookup index) */
+router.post('/auth/recovery-codes/generate', requireAuth, authRateLimit, async (req, res, next) => {
   try {
+    const parsed = recoveryGenSchema.safeParse(req.body);
+    const currentPassword = parsed.success ? parsed.data?.current_password : undefined;
     const db = getDb();
     await ensureRecoveryTables(db);
+
+    const uRes = await db.query<{ password_hash: string | null }>(
+      `select password_hash from users where id = $1 and deleted_at is null`,
+      [req.auth!.userId]
+    );
+    const pwHash = uRes.rows[0]?.password_hash;
+    if (pwHash) {
+      if (!currentPassword || !(await verifyPasswordAsync(currentPassword, pwHash))) {
+        throw AppError.unauthorized(
+          'REAUTH_REQUIRED',
+          'Please confirm your current password to generate new recovery codes.'
+        );
+      }
+    }
+
     const codes: string[] = [];
     for (let i = 0; i < 10; i++) {
       codes.push(generateRecoveryCode());
@@ -888,9 +1057,10 @@ router.post('/auth/recovery-codes/generate', requireAuth, async (req, res, next)
     await db.transaction(async (tx) => {
       await tx.query(`delete from recovery_codes where user_id = $1`, [req.auth!.userId]);
       for (const code of codes) {
+        const norm = code.replace(/-/g, '').toUpperCase();
         await tx.query(
-          `insert into recovery_codes (id, user_id, code_hash) values ($1, $2, $3)`,
-          [newId(), req.auth!.userId, hashPassword(code.replace(/-/g, '').toUpperCase())]
+          `insert into recovery_codes (id, user_id, code_hash, code_lookup) values ($1, $2, $3, $4)`,
+          [newId(), req.auth!.userId, await hashPasswordAsync(norm), sha256(norm)]
         );
       }
     });
@@ -900,11 +1070,12 @@ router.post('/auth/recovery-codes/generate', requireAuth, async (req, res, next)
   }
 });
 
-/** POST /api/v1/auth/reset-with-code (B1: NO OTP reset via recovery code OR owner-issued code; 5-try 15-min lockout!) */
+/** POST /api/v1/auth/reset-with-code (B1: indexed 1-scrypt lookup + escalating lockout + async scrypt) */
 router.post('/auth/reset-with-code', authRateLimit, validateBody(resetWithCodeSchema), async (req, res, next) => {
   try {
     const b = req.body as z.infer<typeof resetWithCodeSchema>;
     const normalizedCode = b.code.replace(/-/g, '').toUpperCase();
+    const lookupHash = sha256(normalizedCode);
     const isEmail = b.identifier.includes('@');
     const lookup = isEmail ? b.identifier.toLowerCase() : normalizeIndianPhone(b.identifier);
     const db = getDb();
@@ -922,31 +1093,37 @@ router.post('/auth/reset-with-code', authRateLimit, validateBody(resetWithCodeSc
     );
     const user = userRes.rows[0];
     if (!user) {
-      throw AppError.unauthorized('INVALID_RECOVERY_CODE', 'Account or recovery code is invalid.');
+      await dummyPasswordVerify(normalizedCode);
+      throw AppError.unauthorized('INVALID_RECOVERY_CODE', 'Invalid or already used recovery code.');
     }
     if (user.locked_until && new Date(user.locked_until).getTime() > Date.now()) {
-      throw AppError.tooManyRequests('ACCOUNT_LOCKED', 'Too many wrong attempts. Try again after 15 minutes.');
+      await dummyPasswordVerify(normalizedCode);
+      throw AppError.unauthorized('INVALID_RECOVERY_CODE', 'Invalid or already used recovery code.');
     }
 
-    // Check unused recovery codes
+    // Indexed lookup runs at most 1 async scrypt check per request (avoids 10x CPU amplification DoS — SEC-13)
     const rcRes = await db.query<{ id: string; code_hash: string }>(
-      `select id, code_hash from recovery_codes where user_id = $1 and used_at is null`,
-      [user.id]
+      `select id, code_hash from recovery_codes
+       where user_id = $1 and used_at is null and (code_lookup = $2 or code_lookup is null)
+       limit 2`,
+      [user.id, lookupHash]
     );
     let matched: { table: 'recovery_codes' | 'password_resets'; id: string } | null = null;
     for (const row of rcRes.rows) {
-      if (verifyPassword(normalizedCode, row.code_hash)) {
+      if (await verifyPasswordAsync(normalizedCode, row.code_hash)) {
         matched = { table: 'recovery_codes', id: row.id };
         break;
       }
     }
     if (!matched) {
       const prRes = await db.query<{ id: string; code_hash: string }>(
-        `select id, code_hash from password_resets where user_id = $1 and used_at is null and expires_at > now()`,
-        [user.id]
+        `select id, code_hash from password_resets
+         where user_id = $1 and used_at is null and expires_at > now() and (code_lookup = $2 or code_lookup is null)
+         limit 2`,
+        [user.id, lookupHash]
       );
       for (const row of prRes.rows) {
-        if (verifyPassword(normalizedCode, row.code_hash)) {
+        if (await verifyPasswordAsync(normalizedCode, row.code_hash)) {
           matched = { table: 'password_resets', id: row.id };
           break;
         }
@@ -955,22 +1132,24 @@ router.post('/auth/reset-with-code', authRateLimit, validateBody(resetWithCodeSc
 
     if (!matched) {
       const fails = Number(user.failed_login_count ?? 0) + 1;
-      const lock = fails >= 5 ? new Date(Date.now() + 15 * 60 * 1000).toISOString() : null;
+      const lock =
+        fails >= 5
+          ? new Date(Date.now() + lockoutMinutesForFailures(fails) * 60_000).toISOString()
+          : null;
       await db.query(
         `update users set failed_login_count = $1, locked_until = $2 where id = $3`,
-        [fails >= 5 ? 0 : fails, lock, user.id]
+        [fails, lock, user.id]
       );
       throw AppError.unauthorized('INVALID_RECOVERY_CODE', 'Invalid or already used recovery code.');
     }
 
-    const newHash = hashPassword(b.new_password);
+    const newHash = await hashPasswordAsync(b.new_password);
     await db.transaction(async (tx) => {
       await tx.query(`update ${matched!.table} set used_at = now() where id = $1`, [matched!.id]);
       await tx.query(
         `update users set password_hash = $1, failed_login_count = 0, locked_until = null, updated_at = now() where id = $2`,
         [newHash, user.id]
       );
-      // Revoke ALL active sessions after password reset!
       await tx.query(`update refresh_tokens set revoked_at = now() where user_id = $1 and revoked_at is null`, [user.id]);
     });
 
@@ -981,7 +1160,7 @@ router.post('/auth/reset-with-code', authRateLimit, validateBody(resetWithCodeSc
 });
 
 /** POST /api/v1/auth/change-password (MO-4: change password while logged in) */
-router.post('/auth/change-password', requireAuth, validateBody(changePasswordSchema), async (req, res, next) => {
+router.post('/auth/change-password', requireAuth, authRateLimit, validateBody(changePasswordSchema), async (req, res, next) => {
   try {
     const b = req.body as z.infer<typeof changePasswordSchema>;
     const db = getDb();
@@ -990,15 +1169,15 @@ router.post('/auth/change-password', requireAuth, validateBody(changePasswordSch
       [req.auth!.userId]
     );
     const curHash = uRes.rows[0]?.password_hash;
-    if (!curHash || !verifyPassword(b.current_password, curHash)) {
+    if (!curHash || !(await verifyPasswordAsync(b.current_password, curHash))) {
       throw AppError.unauthorized('WRONG_PASSWORD', 'Current password is incorrect.');
     }
+    const newHash = await hashPasswordAsync(b.new_password);
     await db.transaction(async (tx) => {
       await tx.query(`update users set password_hash = $1, updated_at = now() where id = $2`, [
-        hashPassword(b.new_password),
+        newHash,
         req.auth!.userId,
       ]);
-      // Revoke other device sessions
       if (req.auth!.deviceId) {
         await tx.query(
           `update refresh_tokens set revoked_at = now() where user_id = $1 and device_id <> $2 and revoked_at is null`,

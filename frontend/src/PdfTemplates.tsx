@@ -35,8 +35,12 @@ function monthTitle(ym: string, en: boolean): string {
 
 function downloadCsv(filename: string, headers: string[], rows: Array<Array<string | number>>) {
   const escape = (v: string | number) => {
-    const s = String(v ?? '')
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+    let s = String(v ?? '')
+    // SEC-14: Neutralize CSV formula injection in Excel/Sheets
+    if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) {
+      s = `'${s}`
+    }
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
   }
   const csv = [headers.map(escape).join(','), ...rows.map(r => r.map(escape).join(','))].join('\n')
   const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' })

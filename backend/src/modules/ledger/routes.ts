@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import {
+  acquireTxLock,
   withOrgTransaction,
   findClosedSettlementForDate,
   recordAuditLog,
@@ -10,7 +11,7 @@ import { requireAuth, requirePermission } from '../../middleware/auth';
 import { validateBody } from '../../middleware/validate';
 import { getDefaultTxnDirection } from '../../calc/engine';
 import { newId } from '../../lib/crypto';
-import { toISODateString } from '../../lib/dates';
+import { todayIST, toISODateString } from '../../lib/dates';
 import { AppError } from '../../lib/errors';
 
 const router = Router();
@@ -107,12 +108,23 @@ router.post(
     try {
       const b = req.body as z.infer<typeof createTxnSchema>;
       const result = await withOrgTransaction(req.auth!.orgId, async (tx) => {
+        if (b.txn_date > todayIST()) {
+          throw AppError.unprocessable('FUTURE_DATE_NOT_ALLOWED', 'Cannot record a transaction for a future date.');
+        }
         const w = await tx.query<{ id: string }>(
           `select id from workers where id = $1 and org_id = $2 and deleted_at is null`,
           [b.worker_id, req.auth!.orgId]
         );
         if (!w.rows[0]) throw AppError.notFound('WORKER_NOT_FOUND', 'Worker not found');
+        if (b.site_id) {
+          const s = await tx.query<{ id: string }>(
+            `select id from sites where id = $1 and org_id = $2 and deleted_at is null`,
+            [b.site_id, req.auth!.orgId]
+          );
+          if (!s.rows[0]) throw AppError.notFound('SITE_NOT_FOUND', 'Site not found');
+        }
 
+        await acquireTxLock(tx, `period:${req.auth!.orgId}:${b.txn_date}`);
         const locked = await findClosedSettlementForDate(tx, req.auth!.orgId, b.txn_date);
         if (locked) {
           throw AppError.conflict(

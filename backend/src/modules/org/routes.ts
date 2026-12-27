@@ -186,9 +186,10 @@ router.patch(
   }
 );
 
-/** GET /api/v1/org/members */
+/** GET /api/v1/org/members — SEC-06: redact PII & hide pending invite codes from non-owners! */
 router.get('/org/members', async (req, res, next) => {
   try {
+    const isAdmin = req.auth!.permissions.canManageUsersAndSites;
     const data = await withOrgTransaction(req.auth!.orgId, async (tx) => {
       const members = await tx.query(
         `select m.id, m.user_id, u.name, u.email, u.phone_e164, m.role,
@@ -199,14 +200,31 @@ router.get('/org/members', async (req, res, next) => {
          order by m.created_at asc`,
         [req.auth!.orgId]
       );
-      const invites = await tx.query(
-        `select id, code, role, invited_name, invited_phone_e164, site_ids, expires_at, created_at
-         from invitations
-         where org_id = $1 and accepted_at is null and revoked_at is null and expires_at > now()
-         order by created_at desc`,
-        [req.auth!.orgId]
-      );
-      return { members: members.rows, pending_invites: invites.rows };
+      const invites = isAdmin
+        ? await tx.query(
+            `select id, code, role, invited_name, invited_phone_e164, site_ids, expires_at, created_at
+             from invitations
+             where org_id = $1 and accepted_at is null and revoked_at is null and expires_at > now()
+             order by created_at desc`,
+            [req.auth!.orgId]
+          )
+        : { rows: [] };
+      return {
+        members: isAdmin
+          ? members.rows
+          : members.rows.map((m) => ({
+              id: m.id,
+              user_id: m.user_id,
+              name: m.name,
+              email: m.user_id === req.auth!.userId ? m.email : null,
+              phone_e164: m.user_id === req.auth!.userId ? m.phone_e164 : null,
+              role: m.role,
+              can_view_rates: null,
+              status: m.status,
+              created_at: m.created_at,
+            })),
+        pending_invites: invites.rows,
+      };
     });
     res.json(data);
   } catch (err) {
@@ -285,7 +303,7 @@ router.post(
   }
 );
 
-/** PATCH /api/v1/org/members/:id */
+/** PATCH /api/v1/org/members/:id — SEC-17: sole-owner guard, audit log, & refresh-token revocation */
 router.patch(
   '/org/members/:id',
   requirePermission('canManageUsersAndSites'),
@@ -295,12 +313,36 @@ router.patch(
       const body = req.body as z.infer<typeof patchMemberSchema>;
       const memberId = String(req.params.id);
       const updated = await withOrgTransaction(req.auth!.orgId, async (tx) => {
-        const cur = await tx.query<{ id: string; user_id: string; role: string }>(
-          `select id, user_id, role from memberships
+        const cur = await tx.query<{
+          id: string;
+          user_id: string;
+          role: string;
+          can_view_rates: boolean | null;
+          status: string;
+        }>(
+          `select id, user_id, role, can_view_rates, status from memberships
            where id = $1 and org_id = $2 and deleted_at is null`,
           [memberId, req.auth!.orgId]
         );
-        if (!cur.rows[0]) throw AppError.notFound('MEMBER_NOT_FOUND', 'Team member not found');
+        const existing = cur.rows[0];
+        if (!existing) throw AppError.notFound('MEMBER_NOT_FOUND', 'Team member not found');
+
+        const demotingOwner =
+          existing.role === 'owner' &&
+          ((body.role && body.role !== 'owner') || body.status === 'disabled');
+        if (demotingOwner) {
+          const owners = await tx.query<{ c: number }>(
+            `select count(*)::int as c from memberships
+             where org_id = $1 and role = 'owner' and status = 'active' and deleted_at is null`,
+            [req.auth!.orgId]
+          );
+          if (Number(owners.rows[0]?.c ?? 0) <= 1) {
+            throw AppError.badRequest(
+              'LAST_OWNER',
+              'Cannot disable or demote the last active owner of this organization.'
+            );
+          }
+        }
 
         const r = await tx.query(
           `update memberships
@@ -318,7 +360,26 @@ router.patch(
             req.auth!.orgId,
           ]
         );
-        return r.rows[0];
+        const nextRow = r.rows[0];
+
+        if (body.status === 'disabled' || (body.role && body.role !== existing.role)) {
+          await tx.query(
+            `update refresh_tokens set revoked_at = now()
+             where user_id = $1 and org_id = $2 and revoked_at is null`,
+            [existing.user_id, req.auth!.orgId]
+          );
+        }
+
+        await recordAuditLog(tx, {
+          orgId: req.auth!.orgId,
+          actorUserId: req.auth!.userId,
+          entity: 'membership',
+          entityId: memberId,
+          action: 'update',
+          oldValue: existing as Record<string, unknown>,
+          newValue: nextRow as Record<string, unknown>,
+        });
+        return nextRow;
       });
       res.json({ member: updated });
     } catch (err) {

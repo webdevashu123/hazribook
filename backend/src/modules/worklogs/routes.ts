@@ -3,12 +3,16 @@ import { z } from 'zod';
 import {
   withOrgTransaction,
   findClosedSettlementForDate,
+  getOrgSettings,
+  isUserAssignedToSite,
+  isUserAssignedToWorker,
   recordAuditLog,
   recordChangeLog,
 } from '../../db/context';
 import { requireAuth, requirePermission } from '../../middleware/auth';
-import { validateBody } from '../../middleware/validate';
+import { validateBody, validateUuidParam } from '../../middleware/validate';
 import { calculatePieceWorkEarnings } from '../../calc/engine';
+import { diffDays, isValidISODate, todayIST, toISODateString } from '../../lib/dates';
 import { newId } from '../../lib/crypto';
 import { AppError } from '../../lib/errors';
 
@@ -78,15 +82,20 @@ router.post(
   }
 );
 
-/** GET /api/v1/worklogs?worker=&site=&from=&to= */
+/** GET /api/v1/worklogs — SEC-05: enforce munshi site scoping & hide rates/amounts */
 router.get('/worklogs', async (req, res, next) => {
   try {
     const workerId = typeof req.query.worker === 'string' ? req.query.worker.trim() : '';
     const siteId = typeof req.query.site === 'string' ? req.query.site.trim() : '';
     const fromDate = typeof req.query.from === 'string' ? req.query.from.trim() : '';
     const toDate = typeof req.query.to === 'string' ? req.query.to.trim() : '';
+    const canSeeMoney = req.auth!.permissions.canViewRatesAndBalances;
 
     const logs = await withOrgTransaction(req.auth!.orgId, async (tx) => {
+      if (req.auth!.role === 'munshi' && siteId) {
+        const assigned = await isUserAssignedToSite(tx, req.auth!.orgId, req.auth!.userId, siteId);
+        if (!assigned) throw AppError.forbidden('SITE_NOT_ASSIGNED', 'You are not assigned to this site.');
+      }
       const params: unknown[] = [req.auth!.orgId];
       const where: string[] = ['l.org_id = $1', 'l.deleted_at is null'];
       if (workerId) {
@@ -105,6 +114,12 @@ router.get('/worklogs', async (req, res, next) => {
         params.push(toDate);
         where.push(`l.work_date <= $${params.length}::date`);
       }
+      if (req.auth!.role === 'munshi') {
+        params.push(req.auth!.userId);
+        where.push(
+          `exists (select 1 from site_members sm where sm.org_id = l.org_id and sm.site_id = l.site_id and sm.user_id = $${params.length} and sm.deleted_at is null)`
+        );
+      }
 
       const r = await tx.query(
         `select l.id, l.worker_id, w.name as worker_name, l.site_id, l.work_date::text as work_date,
@@ -120,8 +135,8 @@ router.get('/worklogs', async (req, res, next) => {
       return r.rows.map((x) => ({
         ...x,
         quantity: Number(x.quantity),
-        rate_paise: Number(x.rate_paise),
-        amount_paise: Number(x.amount_paise),
+        rate_paise: canSeeMoney ? Number(x.rate_paise) : null,
+        amount_paise: canSeeMoney ? Number(x.amount_paise) : null,
       }));
     });
     res.json({ work_logs: logs });
@@ -130,7 +145,7 @@ router.get('/worklogs', async (req, res, next) => {
   }
 });
 
-/** POST /api/v1/worklogs */
+/** POST /api/v1/worklogs — SEC-05 & SEC-07: verify org ownership, site scoping, date rules */
 router.post(
   '/worklogs',
   requirePermission('canMarkAttendance'),
@@ -138,7 +153,40 @@ router.post(
   async (req, res, next) => {
     try {
       const b = req.body as z.infer<typeof workLogSchema>;
+      const canSeeMoney = req.auth!.permissions.canViewRatesAndBalances;
       const log = await withOrgTransaction(req.auth!.orgId, async (tx) => {
+        if (!isValidISODate(b.work_date)) {
+          throw AppError.badRequest('INVALID_DATE', 'work_date must be a valid YYYY-MM-DD date.');
+        }
+        const today = todayIST();
+        if (b.work_date > today) {
+          throw AppError.unprocessable('FUTURE_DATE_NOT_ALLOWED', 'Cannot add work log for a future date.');
+        }
+        if (req.auth!.role === 'munshi') {
+          const settings = await getOrgSettings(tx, req.auth!.orgId);
+          if (diffDays(today, b.work_date) > (settings?.munshi_backdate_days ?? 2)) {
+            throw AppError.forbidden('BACKDATE_LIMIT_EXCEEDED', 'Backdate limit exceeded for work log.');
+          }
+          if (!b.site_id) {
+            throw AppError.badRequest('MISSING_SITE', 'site_id is required for munshi work logs.');
+          }
+          const assigned = await isUserAssignedToSite(tx, req.auth!.orgId, req.auth!.userId, b.site_id);
+          if (!assigned) throw AppError.forbidden('SITE_NOT_ASSIGNED', 'You are not assigned to this site.');
+        }
+
+        const wCheck = await tx.query(`select 1 from workers where id = $1 and org_id = $2 and deleted_at is null`, [
+          b.worker_id,
+          req.auth!.orgId,
+        ]);
+        if (!wCheck.rows[0]) throw AppError.notFound('WORKER_NOT_FOUND', 'Worker not found.');
+        if (b.site_id) {
+          const sCheck = await tx.query(`select 1 from sites where id = $1 and org_id = $2 and deleted_at is null`, [
+            b.site_id,
+            req.auth!.orgId,
+          ]);
+          if (!sCheck.rows[0]) throw AppError.notFound('SITE_NOT_FOUND', 'Site not found.');
+        }
+
         const locked = await findClosedSettlementForDate(tx, req.auth!.orgId, b.work_date);
         if (locked) throw AppError.conflict('PERIOD_LOCKED', 'Date is inside a closed settlement.');
 
@@ -148,7 +196,7 @@ router.post(
         );
         if (!wtRes.rows[0]) throw AppError.notFound('WORK_TYPE_NOT_FOUND', 'Work type not found');
 
-        const ratePaise = b.rate_paise ?? Number(wtRes.rows[0].default_rate_paise);
+        const ratePaise = canSeeMoney ? (b.rate_paise ?? Number(wtRes.rows[0].default_rate_paise)) : Number(wtRes.rows[0].default_rate_paise);
         const amountPaise = b.counts_for_pay ? calculatePieceWorkEarnings(b.quantity, ratePaise) : 0;
         const id = b.id ?? newId();
 
@@ -194,8 +242,8 @@ router.post(
         return {
           ...r.rows[0],
           quantity: Number(r.rows[0].quantity),
-          rate_paise: Number(r.rows[0].rate_paise),
-          amount_paise: Number(r.rows[0].amount_paise),
+          rate_paise: canSeeMoney ? Number(r.rows[0].rate_paise) : null,
+          amount_paise: canSeeMoney ? Number(r.rows[0].amount_paise) : null,
         };
       });
       res.status(201).json({ work_log: log });
@@ -205,14 +253,16 @@ router.post(
   }
 );
 
-/** PATCH /api/v1/worklogs/:id */
+/** PATCH /api/v1/worklogs/:id — SEC-05: enforce site scoping, locked settlement check & rate hiding */
 router.patch(
   '/worklogs/:id',
+  validateUuidParam('id'),
   requirePermission('canMarkAttendance'),
   validateBody(workLogSchema.partial()),
   async (req, res, next) => {
     try {
       const b = req.body as Partial<z.infer<typeof workLogSchema>>;
+      const canSeeMoney = req.auth!.permissions.canViewRatesAndBalances;
       const log = await withOrgTransaction(req.auth!.orgId, async (tx) => {
         const curRes = await tx.query(
           `select * from work_logs where id = $1 and org_id = $2 and deleted_at is null`,
@@ -221,8 +271,21 @@ router.patch(
         const cur = curRes.rows[0];
         if (!cur) throw AppError.notFound('WORK_LOG_NOT_FOUND', 'Work log not found');
 
+        if (req.auth!.role === 'munshi') {
+          const ok = cur.site_id
+            ? await isUserAssignedToSite(tx, req.auth!.orgId, req.auth!.userId, cur.site_id)
+            : await isUserAssignedToWorker(tx, req.auth!.orgId, req.auth!.userId, cur.worker_id);
+          if (!ok) throw AppError.forbidden('SITE_NOT_ASSIGNED', 'You are not assigned to this work log.');
+        }
+
+        const workDate = toISODateString(cur.work_date);
+        const locked = await findClosedSettlementForDate(tx, req.auth!.orgId, workDate);
+        if (locked) {
+          throw AppError.conflict('PERIOD_LOCKED', 'Cannot edit a work log inside a closed settlement.');
+        }
+
         const quantity = b.quantity ?? Number(cur.quantity);
-        const ratePaise = b.rate_paise ?? Number(cur.rate_paise);
+        const ratePaise = canSeeMoney ? (b.rate_paise ?? Number(cur.rate_paise)) : Number(cur.rate_paise);
         const countsForPay = b.counts_for_pay ?? Boolean(cur.counts_for_pay);
         const amountPaise = countsForPay ? calculatePieceWorkEarnings(quantity, ratePaise) : 0;
 
@@ -248,8 +311,8 @@ router.patch(
         return {
           ...r.rows[0],
           quantity: Number(r.rows[0].quantity),
-          rate_paise: Number(r.rows[0].rate_paise),
-          amount_paise: Number(r.rows[0].amount_paise),
+          rate_paise: canSeeMoney ? Number(r.rows[0].rate_paise) : null,
+          amount_paise: canSeeMoney ? Number(r.rows[0].amount_paise) : null,
         };
       });
       res.json({ work_log: log });

@@ -3,8 +3,7 @@ import { withOrgTransaction } from '../../db/context';
 import { requireAuth, requirePermission } from '../../middleware/auth';
 
 const router = Router();
-router.use(requireAuth);
-router.use(requirePermission('canViewAudit'));
+router.use('/audit', requireAuth, requirePermission('canViewAudit'));
 
 /** GET /api/v1/audit?entity=&entity_id=&limit=50 */
 router.get('/audit', async (req, res, next) => {

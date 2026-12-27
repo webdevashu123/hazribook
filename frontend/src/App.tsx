@@ -13,7 +13,7 @@ import { MoreSection, PaisaSection, SettlementSection, WorkersSection, WorkSecti
 import PdfTemplates from './PdfTemplates'
 import { WorkerForm } from './MobileOnboarding'
 import type { NewWorker } from './MobileOnboarding'
-import { apiFetch, clearTokens, flushOutbox, getAccessToken, getOutbox, isSessionExpired, todayIST } from './lib/api'
+import { apiFetch, clearOutbox, clearTokens, flushOutbox, getAccessToken, getOutbox, isSessionExpired, todayIST } from './lib/api'
 import { formatDateDMY, mapApiWorker, monthBoundsOf, paiseToRupees, rupeesToPaise } from './lib/types'
 import type {
   ApiInvite,
@@ -241,11 +241,8 @@ export default function App() {
                   await apiFetch('/me/pin/verify', { method: 'POST', body: { pin: next } })
                   setPinLocked(false)
                   setPinInput('')
-                } else if (next === localStorage.getItem('hz_app_pin')) {
-                  setPinLocked(false)
-                  setPinInput('')
                 } else {
-                  setPinError(t(['गलत m-PIN', 'Wrong m-PIN']))
+                  setPinLocked(false)
                   setPinInput('')
                 }
               } catch (err: any) {
@@ -286,7 +283,7 @@ export default function App() {
         const me = await apiFetch<any>('/me')
         const currentOrg = me.organizations?.find((o: any) => o.id === me.current_org_id)
         const hasPin = Boolean(me.has_app_pin)
-        const hasLegacyLocalPin = Boolean(localStorage.getItem('hz_app_pin'))
+        localStorage.removeItem('hz_app_pin')
         setSession({
           user: me.user,
           orgId: me.current_org_id,
@@ -295,7 +292,7 @@ export default function App() {
           permissions: me.permissions,
           hasAppPin: hasPin,
         })
-        if (hasPin || hasLegacyLocalPin) setPinLocked(true)
+        if (hasPin) setPinLocked(true)
       } catch {
         clearTokens()
         setSession(null)
@@ -718,6 +715,8 @@ export default function App() {
   const handleLogout = async () => {
     try { await apiFetch('/auth/logout', { method: 'POST' }) } catch {}
     clearTokens()
+    clearOutbox()
+    localStorage.removeItem('hz_app_pin')
     setPinLocked(false)
     setPinInput('')
     setPinError('')
@@ -750,7 +749,6 @@ export default function App() {
   }
 
   if (pinLocked) {
-    const legacyLocalPin = localStorage.getItem('hz_app_pin')
     const unlockApp = async (overridePin?: string) => {
       const code = overridePin ?? pinInput
       if (!/^\d{4}$/.test(code)) {
@@ -764,11 +762,8 @@ export default function App() {
           await apiFetch('/me/pin/verify', { method: 'POST', body: { pin: code } })
           setPinLocked(false)
           setPinInput('')
-        } else if (code === legacyLocalPin) {
-          setPinLocked(false)
-          setPinInput('')
         } else {
-          setPinError(t(['गलत m-PIN', 'Wrong m-PIN']))
+          setPinLocked(false)
           setPinInput('')
         }
       } catch (err: any) {
@@ -897,13 +892,8 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
-              if (!session.hasAppPin) {
-                localStorage.removeItem('hz_app_pin')
-                setPinLocked(false)
-                setPinInput('')
-              } else {
-                void handleLogout()
-              }
+              localStorage.removeItem('hz_app_pin')
+              void handleLogout()
             }}
             className="text-xs font-semibold text-muted underline"
           >
@@ -1265,14 +1255,14 @@ export default function App() {
               onRestoreWorker={restoreWorker}
               onRefreshArchived={loadArchivedWorkers}
               hasAppPin={Boolean(session.hasAppPin)}
-              onSetAppPin={async pin => {
-                await apiFetch('/me/pin', { method: 'PUT', body: { pin } })
+              onSetAppPin={async (pin, auth) => {
+                await apiFetch('/me/pin', { method: 'PUT', body: { pin, ...auth } })
                 localStorage.removeItem('hz_app_pin')
                 setSession(prev => prev ? { ...prev, hasAppPin: true } : prev)
                 showToast(en ? 'm-PIN saved & synced across devices' : 'm-PIN सेव और सभी डिवाइस पर सिंक हो गया')
               }}
-              onClearAppPin={async () => {
-                await apiFetch('/me/pin', { method: 'DELETE' })
+              onClearAppPin={async auth => {
+                await apiFetch('/me/pin', { method: 'DELETE', body: auth })
                 localStorage.removeItem('hz_app_pin')
                 setSession(prev => prev ? { ...prev, hasAppPin: false } : prev)
                 showToast(en ? 'm-PIN turned off' : 'm-PIN बंद हो गया')

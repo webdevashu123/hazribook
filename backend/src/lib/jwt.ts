@@ -11,6 +11,7 @@ export interface AccessTokenPayload {
 
 export function signAccessToken(payload: AccessTokenPayload): { token: string; expiresIn: number } {
   const token = jwt.sign(payload, env.jwtAccessSecret, {
+    algorithm: 'HS256',
     expiresIn: env.jwtAccessTtlSeconds,
     issuer: 'hazribook-api',
   });
@@ -19,6 +20,7 @@ export function signAccessToken(payload: AccessTokenPayload): { token: string; e
 
 export function verifyAccessToken(token: string): AccessTokenPayload {
   const decoded = jwt.verify(token, env.jwtAccessSecret, {
+    algorithms: ['HS256'],
     issuer: 'hazribook-api',
   }) as jwt.JwtPayload;
 

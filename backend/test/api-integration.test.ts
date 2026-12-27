@@ -457,6 +457,7 @@ describe('HazriBook API v1 Integration (Real PostgreSQL via PGlite, NO OTP)', ()
   });
 
   it('supports NO-OTP recovery codes, one-time reset-with-code, and invite preview (B1, B8)', async () => {
+    await db.query('delete from rate_limit_buckets');
     const inv = await api(baseUrl, 'POST', '/api/v1/org/members/invite', {
       token: ownerToken,
       body: { role: 'accountant', site_ids: [siteId] },
@@ -467,7 +468,13 @@ describe('HazriBook API v1 Integration (Real PostgreSQL via PGlite, NO OTP)', ()
     assert.ok(preview.body.org_name);
     assert.equal(preview.body.invited_phone, undefined);
 
-    const rc = await api(baseUrl, 'POST', '/api/v1/auth/recovery-codes/generate', { token: ownerToken });
+    const rcNoAuth = await api(baseUrl, 'POST', '/api/v1/auth/recovery-codes/generate', { token: ownerToken });
+    assert.equal(rcNoAuth.status, 401);
+
+    const rc = await api(baseUrl, 'POST', '/api/v1/auth/recovery-codes/generate', {
+      token: ownerToken,
+      body: { current_password: 'password123' },
+    });
     assert.equal(rc.status, 201);
     assert.equal(rc.body.codes.length, 10);
     const oneCode = rc.body.codes[0];
@@ -678,5 +685,103 @@ describe('HazriBook API v1 Integration (Real PostgreSQL via PGlite, NO OTP)', ()
     const pdfText = Buffer.from(await pdfRes.arrayBuffer()).toString('latin1');
     assert.ok(!pdfText.includes('Reversal'));
     assert.ok(!pdfText.includes('Mistake pay'));
+  });
+
+  it('enforces security audit fixes (SEC-02/03/04/05/06/09/18/22)', async () => {
+    await db.query('delete from rate_limit_buckets');
+    // SEC-22: /health no longer exposes table_count or db_configured
+    const h = await api(baseUrl, 'GET', '/health');
+    assert.equal(h.status, 200);
+    assert.equal(h.body.table_count, undefined);
+    assert.equal(h.body.db_configured, undefined);
+
+    // SEC-06: Munshi CANNOT read pending accountant invite codes or other members' emails/phones
+    const memMunshi = await api(baseUrl, 'GET', '/api/v1/org/members', { token: munshiToken });
+    assert.equal(memMunshi.status, 200);
+    assert.equal(memMunshi.body.pending_invites.length, 0);
+
+    // SEC-04: Munshi CANNOT pull worker financial statement, PDF, or send WhatsApp
+    const stmtDenied = await api(baseUrl, 'POST', '/api/v1/reports/worker-statement', {
+      token: munshiToken,
+      body: { worker_id: rameshId, period_start: '2026-12-01', period_end: '2026-12-31' },
+    });
+    assert.equal(stmtDenied.status, 403);
+    const waDenied = await api(baseUrl, 'POST', '/api/v1/reports/worker-statement/send-whatsapp', {
+      token: munshiToken,
+      body: { worker_id: rameshId, period_start: '2026-12-01', period_end: '2026-12-31' },
+    });
+    assert.equal(waDenied.status, 403);
+
+    // SEC-04: Muster roll redacts earned_paise for Munshi
+    const musterMunshi = await api(baseUrl, 'POST', '/api/v1/reports/muster-roll', {
+      token: munshiToken,
+      body: { site_id: siteId, period_start: '2026-12-01', period_end: '2026-12-31' },
+    });
+    assert.equal(musterMunshi.status, 200, JSON.stringify(musterMunshi.body));
+    assert.equal(musterMunshi.body.muster_roll.totals.total_earned_paise, null);
+
+    // SEC-02: sync/pull hides transactions & rate_history from Munshi
+    const pullMunshi = await api(baseUrl, 'GET', '/api/v1/sync/pull?cursor=0&limit=100', { token: munshiToken });
+    assert.equal(pullMunshi.status, 200);
+    assert.ok(!pullMunshi.body.changes.some((c: any) => c.entity === 'transaction' || c.entity === 'rate_history'));
+
+    // SEC-02: sync/push rejects negative/invalid transaction amount & forces canonical direction on payment
+    const badTxn = await api(baseUrl, 'POST', '/api/v1/sync/push', {
+      token: ownerToken,
+      body: {
+        ops: [
+          {
+            op_id: crypto.randomUUID(),
+            entity: 'transaction',
+            action: 'create',
+            data: { worker_id: rameshId, txn_date: '2026-12-20', type: 'payment', direction: 'credit', amount_paise: -500 },
+          },
+        ],
+      },
+    });
+    assert.equal(badTxn.body.results[0].status, 'rejected');
+
+    // SEC-03: Google Sign-In fails closed when GOOGLE_CLIENT_ID is not configured
+    const gRes = await api(baseUrl, 'POST', '/api/v1/auth/google', {
+      body: { id_token: 'fake-google-id-token-placeholder-value-123456' },
+    });
+    assert.equal(gRes.status, 503);
+
+    // SEC-09: PUT /me/pin requires password re-auth; wrong PIN triggers DB lockout
+    const pinNoAuth = await api(baseUrl, 'PUT', '/api/v1/me/pin', {
+      token: ownerToken,
+      body: { pin: '4321' },
+    });
+    assert.equal(pinNoAuth.status, 401);
+    const pinSet = await api(baseUrl, 'PUT', '/api/v1/me/pin', {
+      token: ownerToken,
+      body: { pin: '4321', current_password: 'newpassword123' },
+    });
+    assert.equal(pinSet.status, 200);
+    const pinOk = await api(baseUrl, 'POST', '/api/v1/me/pin/verify', {
+      token: ownerToken,
+      body: { pin: '4321' },
+    });
+    assert.equal(pinOk.status, 200);
+    const pinDelNoAuth = await api(baseUrl, 'DELETE', '/api/v1/me/pin', {
+      token: ownerToken,
+    });
+    assert.equal(pinDelNoAuth.status, 401);
+
+    // SEC-18: Reusing Idempotency-Key with a different payload returns 409 IDEMPOTENCY_CONFLICT
+    const key = crypto.randomUUID();
+    const first = await api(baseUrl, 'POST', '/api/v1/transactions', {
+      token: ownerToken,
+      headers: { 'Idempotency-Key': key },
+      body: { worker_id: rameshId, site_id: siteId, txn_date: '2026-12-20', type: 'payment', amount_paise: 10000, mode: 'cash' },
+    });
+    assert.equal(first.status, 201);
+    const conflict = await api(baseUrl, 'POST', '/api/v1/transactions', {
+      token: ownerToken,
+      headers: { 'Idempotency-Key': key },
+      body: { worker_id: rameshId, site_id: siteId, txn_date: '2026-12-20', type: 'payment', amount_paise: 99900, mode: 'cash' },
+    });
+    assert.equal(conflict.status, 409);
+    assert.equal(conflict.body.error.code, 'IDEMPOTENCY_CONFLICT');
   });
 });

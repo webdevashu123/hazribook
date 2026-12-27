@@ -19,3 +19,19 @@ export function validateBody<T extends z.ZodTypeAny>(schema: T) {
     next();
   };
 }
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isUuid(val: unknown): val is string {
+  return typeof val === 'string' && UUID_REGEX.test(val);
+}
+
+export function validateUuidParam(paramName = 'id') {
+  return (req: Request, _res: Response, next: NextFunction) => {
+    const val = req.params[paramName];
+    if (!isUuid(val)) {
+      return next(AppError.badRequest('INVALID_ID', `Invalid UUID for parameter '${paramName}'.`));
+    }
+    next();
+  };
+}

@@ -77,14 +77,19 @@ function validateBaseUrl(raw: string): string {
     throw new Error('HAZRIBOOK_API_URL must use HTTPS (HTTP allowed only for localhost/127.0.0.1)');
   }
   if (!isLocal) {
-    // Block SSRF targeting cloud metadata or RFC1918 private networks
+    // Block SSRF targeting cloud metadata, IPv6 private/mapped ranges, RFC1918 networks & .local
     if (
       host === '0.0.0.0' ||
+      host.startsWith('[') ||
+      host.includes(':') ||
       host.startsWith('169.254.') ||
       host.startsWith('10.') ||
       host.startsWith('192.168.') ||
       /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
-      host.endsWith('.internal')
+      /^127\./.test(host) ||
+      /^\d+$/.test(host) ||
+      host.endsWith('.internal') ||
+      host.endsWith('.local')
     ) {
       throw new Error('Blocked unsafe host in HAZRIBOOK_API_URL');
     }
@@ -241,8 +246,12 @@ async function hbFetch<T = any>(
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
+    redirect: 'manual',
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });
+  if (res.status >= 300 && res.status < 400) {
+    throw new Error('Blocked unexpected redirect response from API');
+  }
 
   if (res.status === 401 && opts.retryAuth !== false) {
     await ensureAuthToken(true);

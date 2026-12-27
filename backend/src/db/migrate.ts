@@ -7,9 +7,18 @@ import { hashPassword } from '../lib/crypto';
 const MIGRATIONS_DIR = path.resolve(__dirname, '../../migrations');
 
 export async function runMigrations(db: DbClient, opts: { seed?: boolean } = {}): Promise<void> {
-  const schemaPath = path.join(MIGRATIONS_DIR, '001_initial_schema.sql');
-  const schemaSql = fs.readFileSync(schemaPath, 'utf8');
-  await db.exec(schemaSql);
+  const ordered = [
+    '001_initial_schema.sql',
+    '003_auto_retention_2yr.sql',
+    '004_plan_security_indexes.sql',
+    '005_security_hardening.sql',
+  ];
+  for (const file of ordered) {
+    const filePath = path.join(MIGRATIONS_DIR, file);
+    if (!fs.existsSync(filePath)) continue;
+    const sql = fs.readFileSync(filePath, 'utf8');
+    await db.exec(sql);
+  }
 
   if (opts.seed) {
     const seedPath = path.join(MIGRATIONS_DIR, '002_seed_dev.sql');

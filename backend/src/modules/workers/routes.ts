@@ -1,8 +1,8 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { withOrgTransaction, recordAuditLog, recordChangeLog } from '../../db/context';
+import { isUserAssignedToWorker, withOrgTransaction, recordAuditLog, recordChangeLog } from '../../db/context';
 import { requireAuth, requirePermission } from '../../middleware/auth';
-import { validateBody } from '../../middleware/validate';
+import { validateBody, validateUuidParam } from '../../middleware/validate';
 import { encryptField, extractLast4, newId } from '../../lib/crypto';
 import { normalizeIndianPhone } from '../../lib/phone';
 import { todayIST } from '../../lib/dates';
@@ -309,11 +309,15 @@ router.post(
   }
 );
 
-/** GET /api/v1/workers/:id */
-router.get('/workers/:id', async (req, res, next) => {
+/** GET /api/v1/workers/:id — SEC-05: enforce munshi worker access + hide sensitive payout fields */
+router.get('/workers/:id', validateUuidParam('id'), async (req, res, next) => {
   try {
     const canSeeMoney = req.auth!.permissions.canViewRatesAndBalances;
     const data = await withOrgTransaction(req.auth!.orgId, async (tx) => {
+      if (req.auth!.role === 'munshi') {
+        const ok = await isUserAssignedToWorker(tx, req.auth!.orgId, req.auth!.userId, String(req.params.id));
+        if (!ok) throw AppError.forbidden('WORKER_NOT_ASSIGNED', 'You are not assigned to this worker.');
+      }
       const r = await tx.query(
         `select w.id, w.name, w.phone_e164, w.category, w.gang_id, w.joined_on::text as joined_on,
                 w.left_on::text as left_on, w.photo_file_id, w.address, w.id_type, w.id_last4,
@@ -332,10 +336,15 @@ router.get('/workers/:id', async (req, res, next) => {
          where ws.worker_id = $1 and ws.org_id = $2 and ws.deleted_at is null and s.deleted_at is null`,
         [req.params.id, req.auth!.orgId]
       );
+      const wRow = r.rows[0];
       return {
         worker: {
-          ...r.rows[0],
-          balance_paise: canSeeMoney ? Number(r.rows[0].balance_paise ?? 0) : null,
+          ...wRow,
+          balance_paise: canSeeMoney ? Number(wRow.balance_paise ?? 0) : null,
+          upi_id: canSeeMoney ? wRow.upi_id : null,
+          ifsc: canSeeMoney ? wRow.ifsc : null,
+          id_last4: canSeeMoney ? wRow.id_last4 : null,
+          id_type: canSeeMoney ? wRow.id_type : null,
         },
         sites: sites.rows,
       };

@@ -18,6 +18,7 @@ export interface DbClient extends DbExecutor {
 }
 
 let activeDb: DbClient | null = null;
+let warnedInsecureSsl = false;
 
 /** Build a production PostgreSQL client (Supabase Free, Neon Free, Oracle Always Free, Docker). */
 export function createPgClient(connectionString: string): DbClient {
@@ -27,20 +28,37 @@ export function createPgClient(connectionString: string): DbClient {
   if (!isLocal) {
     try {
       const u = new URL(connectionString);
-      // Strip sslmode so pg's explicit ssl: { rejectUnauthorized: false } isn't overridden
-      // by node-postgres treating sslmode=require as verify-full against Supabase's pooler CA
+      // Manage TLS explicitly below so PG_CA_CERT pinning is honored consistently.
       u.searchParams.delete('sslmode');
       cleanConn = u.toString();
     } catch {
       cleanConn = connectionString;
     }
   }
+
+  let sslConfig: undefined | { rejectUnauthorized: boolean; ca?: string };
+  if (!isLocal) {
+    if (env.pgCaCert) {
+      sslConfig = { rejectUnauthorized: true, ca: env.pgCaCert };
+    } else if (env.pgSslRejectUnauthorized) {
+      sslConfig = { rejectUnauthorized: true };
+    } else {
+      if (!warnedInsecureSsl && env.isProd) {
+        warnedInsecureSsl = true;
+        console.warn(
+          '[db] PG_CA_CERT is not set; TLS cert verification is relaxed for pooler compatibility. Set PG_CA_CERT in production to pin Supabase CA.'
+        );
+      }
+      sslConfig = { rejectUnauthorized: false };
+    }
+  }
+
   const pool = new Pool({
     connectionString: cleanConn,
     max: process.env.VERCEL ? 3 : 10,
     idleTimeoutMillis: process.env.VERCEL ? 10_000 : 30_000,
     connectionTimeoutMillis: 10_000,
-    ssl: isLocal ? undefined : { rejectUnauthorized: false },
+    ssl: sslConfig,
   });
 
   return {
@@ -141,4 +159,8 @@ export function getDb(): DbClient {
     throw new Error('Database has not been initialized. Call initDb() first.');
   }
   return activeDb;
+}
+
+export function hasDb(): boolean {
+  return Boolean(activeDb);
 }

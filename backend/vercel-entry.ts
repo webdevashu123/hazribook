@@ -1,5 +1,4 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import crypto from 'node:crypto';
 
 let appPromise: Promise<any> | null = null;
 
@@ -20,17 +19,8 @@ async function getHandler() {
       res.setHeader('Content-Type', 'application/json');
       const url = (req.url ?? '/').split('?')[0];
       if (url === '/health') {
-        res.statusCode = 200;
-        res.end(
-          JSON.stringify({
-            ok: true,
-            service: 'hazribook-api',
-            auth_mode: 'password-google-no-otp',
-            db_configured: false,
-            db_connected: false,
-            message: 'Add DATABASE_URL (Supabase IPv4 Pooler URI) in Vercel Project Settings -> Environment Variables, then redeploy.',
-          })
-        );
+        res.statusCode = 503;
+        res.end(JSON.stringify({ ok: false, service: 'hazribook-api' }));
         return;
       }
       res.statusCode = 503;
@@ -38,19 +28,30 @@ async function getHandler() {
         JSON.stringify({
           error: {
             code: 'DB_NOT_CONFIGURED',
-            message: 'Database not configured yet. Add DATABASE_URL (Supabase IPv4 Pooler URI) in Vercel Project Settings -> Environment Variables and redeploy.',
+            message: 'Database not configured. Add DATABASE_URL in Vercel Environment Variables and redeploy.',
           },
         })
       );
     };
   }
 
-  // Ensure JWT / encryption secrets exist if not yet configured
-  if (!process.env.JWT_ACCESS_SECRET || process.env.JWT_ACCESS_SECRET.length < 16) {
-    process.env.JWT_ACCESS_SECRET = crypto.randomBytes(32).toString('base64url');
-  }
-  if (!process.env.FIELD_ENCRYPTION_KEY || process.env.FIELD_ENCRYPTION_KEY.length < 16) {
-    process.env.FIELD_ENCRYPTION_KEY = crypto.randomBytes(32).toString('base64url');
+  // SEC-11: Never silently generate ephemeral random secrets across serverless cold starts.
+  // Failing fast prevents silent corruption of encrypted Aadhaar/bank fields & session instability.
+  const hasJwtSecret = Boolean(process.env.JWT_ACCESS_SECRET && process.env.JWT_ACCESS_SECRET.length >= 16);
+  const hasEncKey = Boolean(process.env.FIELD_ENCRYPTION_KEY && process.env.FIELD_ENCRYPTION_KEY.length >= 16);
+  if (!hasJwtSecret || !hasEncKey) {
+    return (_req: IncomingMessage, res: ServerResponse) => {
+      res.setHeader('Content-Type', 'application/json');
+      res.statusCode = 503;
+      res.end(
+        JSON.stringify({
+          error: {
+            code: 'CONFIG_ERROR',
+            message: 'Server security secrets (JWT_ACCESS_SECRET / FIELD_ENCRYPTION_KEY) are not configured properly.',
+          },
+        })
+      );
+    };
   }
 
   if (!appPromise) {
@@ -61,7 +62,10 @@ async function getHandler() {
       const { createApp } = await import('./dist/app.js');
       // @ts-ignore - compiled into dist before bundling
       const { maybeRunDailyRetention } = await import('./dist/db/retention.js');
+      // @ts-ignore - compiled into dist before bundling
+      const { ensureSecuritySchema } = await import('./dist/db/securitySchema.js');
       const db = await initDb();
+      await ensureSecuritySchema(db);
       void maybeRunDailyRetention(db);
       return createApp();
     })();
@@ -73,4 +77,3 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   const app = await getHandler();
   return app(req, res);
 }
-

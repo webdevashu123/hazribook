@@ -1,8 +1,8 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { withOrgTransaction, recordAuditLog, recordChangeLog } from '../../db/context';
+import { isUserAssignedToSite, withOrgTransaction, recordAuditLog, recordChangeLog } from '../../db/context';
 import { requireAuth, requirePermission } from '../../middleware/auth';
-import { validateBody } from '../../middleware/validate';
+import { validateBody, validateUuidParam } from '../../middleware/validate';
 import { newId } from '../../lib/crypto';
 import { AppError } from '../../lib/errors';
 
@@ -120,10 +120,14 @@ router.post(
   }
 );
 
-/** GET /api/v1/sites/:id */
-router.get('/sites/:id', async (req, res, next) => {
+/** GET /api/v1/sites/:id — SEC-05: enforce munshi site scoping */
+router.get('/sites/:id', validateUuidParam('id'), async (req, res, next) => {
   try {
     const data = await withOrgTransaction(req.auth!.orgId, async (tx) => {
+      if (req.auth!.role === 'munshi') {
+        const assigned = await isUserAssignedToSite(tx, req.auth!.orgId, req.auth!.userId, String(req.params.id));
+        if (!assigned) throw AppError.forbidden('SITE_NOT_ASSIGNED', 'You are not assigned to this site.');
+      }
       const siteRes = await tx.query(
         `select * from sites where id = $1 and org_id = $2 and deleted_at is null`,
         [req.params.id, req.auth!.orgId]
@@ -254,20 +258,31 @@ router.delete(
   }
 );
 
-/** PUT /api/v1/sites/:id/members (assign munshis/accountants) */
+/** PUT /api/v1/sites/:id/members — SEC-07: verify every user_id belongs to this org */
 router.put(
   '/sites/:id/members',
+  validateUuidParam('id'),
   requirePermission('canManageUsersAndSites'),
   validateBody(assignIdsSchema),
   async (req, res, next) => {
     try {
-      const userIds = (req.body as z.infer<typeof assignIdsSchema>).user_ids ?? [];
+      const userIds = Array.from(new Set((req.body as z.infer<typeof assignIdsSchema>).user_ids ?? []));
       await withOrgTransaction(req.auth!.orgId, async (tx) => {
         const s = await tx.query(`select 1 from sites where id = $1 and org_id = $2 and deleted_at is null`, [
           req.params.id,
           req.auth!.orgId,
         ]);
         if (!s.rows[0]) throw AppError.notFound('SITE_NOT_FOUND', 'Site not found');
+
+        if (userIds.length > 0) {
+          const valid = await tx.query<{ user_id: string }>(
+            `select user_id from memberships where org_id = $1 and user_id = any($2::uuid[]) and deleted_at is null`,
+            [req.auth!.orgId, userIds]
+          );
+          if (valid.rows.length !== userIds.length) {
+            throw AppError.badRequest('INVALID_MEMBER_ID', 'One or more users do not belong to this organization.');
+          }
+        }
 
         await tx.query(
           `update site_members set deleted_at = now() where site_id = $1 and org_id = $2 and deleted_at is null`,
@@ -287,20 +302,31 @@ router.put(
   }
 );
 
-/** PUT /api/v1/sites/:id/workers (assign workers to site) */
+/** PUT /api/v1/sites/:id/workers — SEC-07: verify every worker_id belongs to this org */
 router.put(
   '/sites/:id/workers',
+  validateUuidParam('id'),
   requirePermission('canManageUsersAndSites'),
   validateBody(assignIdsSchema),
   async (req, res, next) => {
     try {
-      const workerIds = (req.body as z.infer<typeof assignIdsSchema>).worker_ids ?? [];
+      const workerIds = Array.from(new Set((req.body as z.infer<typeof assignIdsSchema>).worker_ids ?? []));
       await withOrgTransaction(req.auth!.orgId, async (tx) => {
         const s = await tx.query(`select 1 from sites where id = $1 and org_id = $2 and deleted_at is null`, [
           req.params.id,
           req.auth!.orgId,
         ]);
         if (!s.rows[0]) throw AppError.notFound('SITE_NOT_FOUND', 'Site not found');
+
+        if (workerIds.length > 0) {
+          const valid = await tx.query<{ id: string }>(
+            `select id from workers where org_id = $1 and id = any($2::uuid[]) and deleted_at is null`,
+            [req.auth!.orgId, workerIds]
+          );
+          if (valid.rows.length !== workerIds.length) {
+            throw AppError.badRequest('INVALID_WORKER_ID', 'One or more workers do not belong to this organization.');
+          }
+        }
 
         await tx.query(
           `update worker_sites set deleted_at = now() where site_id = $1 and org_id = $2 and deleted_at is null`,

@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { withOrgTransaction, recordAuditLog, recordChangeLog } from '../../db/context';
+import { acquireTxLock, withOrgTransaction, recordAuditLog, recordChangeLog } from '../../db/context';
 import { requireAuth, requirePermission } from '../../middleware/auth';
 import { validateBody } from '../../middleware/validate';
 import { summarizeWorkerPeriod } from '../../calc/engine';
@@ -8,8 +8,7 @@ import { newId } from '../../lib/crypto';
 import { AppError } from '../../lib/errors';
 
 const router = Router();
-router.use(requireAuth);
-router.use(requirePermission('canManageSettlements'));
+router.use('/settlements', requireAuth, requirePermission('canManageSettlements'));
 
 const periodSchema = z.object({
   period_start: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -267,6 +266,7 @@ router.post('/settlements/:id/close', validateBody(closeSchema), async (req, res
       if (settlement.status === 'closed') {
         throw AppError.conflict('ALREADY_CLOSED', 'Settlement period is already closed.');
       }
+      await acquireTxLock(tx, `settlement:${req.auth!.orgId}`);
 
       let autoPaymentsCreated = 0;
       if (b.mark_all_paid) {
@@ -373,6 +373,13 @@ router.post('/settlements/:id/payments', validateBody(batchPaymentsSchema), asyn
 
       const created: any[] = [];
       for (const p of b.payments) {
+        const wCheck = await tx.query(`select 1 from workers where id = $1 and org_id = $2 and deleted_at is null`, [
+          p.worker_id,
+          req.auth!.orgId,
+        ]);
+        if (!wCheck.rows[0]) {
+          throw AppError.notFound('WORKER_NOT_FOUND', 'Worker does not belong to this organization.');
+        }
         const txnId = newId();
         const txnDate = p.txn_date ?? settlement.period_end;
         const ins = await tx.query(

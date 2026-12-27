@@ -3,11 +3,29 @@ import path from 'path';
 
 dotenv.config({ path: path.resolve(process.cwd(), '.env') });
 
+const DEFAULT_PROD_ORIGINS = ['https://hazribook-app.vercel.app'];
+
+function parseCorsOrigins(raw: string | undefined, isProd: boolean): string[] | true {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed || trimmed === '*') {
+    return isProd ? DEFAULT_PROD_ORIGINS : true;
+  }
+  const list = trimmed
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s && s !== '*');
+  if (list.length === 0) {
+    return isProd ? DEFAULT_PROD_ORIGINS : true;
+  }
+  return list;
+}
+
 export const env = {
   nodeEnv: process.env.NODE_ENV ?? 'development',
   isProd: process.env.NODE_ENV === 'production',
   port: Number(process.env.PORT ?? 4000),
-  corsOrigin: process.env.CORS_ORIGIN ?? '*',
+  corsOrigin: process.env.CORS_ORIGIN ?? '',
+  corsAllowedOrigins: parseCorsOrigins(process.env.CORS_ORIGIN, process.env.NODE_ENV === 'production'),
 
   databaseUrl: (
     process.env.DATABASE_URL ||
@@ -16,6 +34,12 @@ export const env = {
     process.env.POSTGRES_URL_NON_POOLING ||
     ''
   ).trim(),
+  pgCaCert: (process.env.PG_CA_CERT ?? '').replace(/\\n/g, '\n').trim(),
+  pgSslRejectUnauthorized:
+    process.env.PG_SSL_REJECT_UNAUTHORIZED !== undefined
+      ? process.env.PG_SSL_REJECT_UNAUTHORIZED.toLowerCase() !== 'false'
+      : Boolean((process.env.PG_CA_CERT ?? '').trim()),
+
   pgliteDataDir: process.env.PGLITE_DATA_DIR ?? './.local-pgdata',
   runMigrationsOnStart: (process.env.RUN_MIGRATIONS_ON_START ?? 'true').toLowerCase() === 'true',
 
@@ -37,7 +61,7 @@ export const env = {
 
   minAppVersion: process.env.MIN_APP_VERSION ?? '1.0.0',
   latestAppVersion: process.env.LATEST_APP_VERSION ?? '1.0.0',
-  appJoinBaseUrl: (process.env.APP_JOIN_BASE_URL ?? 'https://hazribook.app/join').replace(/\/$/, ''),
+  appJoinBaseUrl: (process.env.APP_JOIN_BASE_URL ?? 'https://hazribook-app.vercel.app/join').replace(/\/$/, ''),
 };
 
 if (env.isProd) {

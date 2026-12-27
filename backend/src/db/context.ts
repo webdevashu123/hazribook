@@ -173,6 +173,29 @@ export async function isUserAssignedToSite(
   return res.rows.length > 0;
 }
 
+/** Check if a munshi has access to a worker (assigned to at least one common active site). */
+export async function isUserAssignedToWorker(
+  tx: DbExecutor,
+  orgId: string,
+  userId: string,
+  workerId: string
+): Promise<boolean> {
+  const res = await tx.query(
+    `select 1 from worker_sites ws
+     join site_members sm on sm.site_id = ws.site_id and sm.org_id = ws.org_id
+     where ws.org_id = $1 and ws.worker_id = $2 and sm.user_id = $3
+       and ws.deleted_at is null and sm.deleted_at is null
+     limit 1`,
+    [orgId, workerId, userId]
+  );
+  return res.rows.length > 0;
+}
+
+/** Acquire a transaction-scoped advisory lock to prevent race conditions (SEC-20). */
+export async function acquireTxLock(tx: DbExecutor, key: string): Promise<void> {
+  await tx.query(`select pg_advisory_xact_lock(hashtext($1))`, [key]);
+}
+
 export async function getOrgSettings(tx: DbExecutor, orgId: string) {
   const res = await tx.query<{
     id: string;

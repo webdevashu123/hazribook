@@ -1079,8 +1079,8 @@ export function MoreSection({
   onRestoreWorker: (workerApiId: string, workerName: string) => Promise<void>
   onRefreshArchived: () => Promise<void>
   hasAppPin: boolean
-  onSetAppPin: (pin: string) => Promise<void>
-  onClearAppPin: () => Promise<void>
+  onSetAppPin: (pin: string, auth?: { current_password?: string; current_pin?: string }) => Promise<void>
+  onClearAppPin: (auth?: { current_password?: string; current_pin?: string }) => Promise<void>
   appInstalled?: boolean
   canInstallApp?: boolean
   onInstallApp?: () => void
@@ -1334,11 +1334,13 @@ export function MoreSection({
                   type="button"
                   disabled={pinBusy}
                   onClick={async () => {
+                    const curPin = (window.prompt(en ? 'Confirm current 4-digit m-PIN:' : 'मौजूदा 4 अंकों का m-PIN डालें:') ?? '').trim()
+                    if (!curPin) return
                     const p = (window.prompt(en ? 'Enter new 4-digit m-PIN:' : 'नया 4 अंकों का m-PIN डालें:') ?? '').trim()
                     if (!p) return
                     if (!/^\d{4}$/.test(p)) { window.alert(en ? 'Please enter exactly 4 digits.' : 'कृपया ठीक 4 अंक डालें।'); return }
                     setPinBusy(true)
-                    try { await onSetAppPin(p) } finally { setPinBusy(false) }
+                    try { await onSetAppPin(p, { current_pin: curPin }) } catch (e: any) { window.alert(e?.message ?? 'Failed') } finally { setPinBusy(false) }
                   }}
                   className="min-h-10 rounded-full border border-line px-3 text-xs font-bold text-primary hover:bg-soft disabled:opacity-50"
                 >
@@ -1352,13 +1354,18 @@ export function MoreSection({
                   setPinBusy(true)
                   try {
                     if (hasAppPin) {
-                      await onClearAppPin()
+                      const curPin = (window.prompt(en ? 'Confirm current 4-digit m-PIN to turn OFF:' : 'm-PIN बंद करने के लिए मौजूदा 4 अंकों का PIN डालें:') ?? '').trim()
+                      if (!curPin) return
+                      await onClearAppPin({ current_pin: curPin })
                     } else {
-                      const p = (window.prompt(en ? 'Enter 4-digit m-PIN:' : '4 अंकों का m-PIN डालें:') ?? '').trim()
+                      const pw = (window.prompt(en ? 'Confirm your account password to enable m-PIN:' : 'm-PIN चालू करने के लिए अपना पासवर्ड डालें:') ?? '')
+                      const p = (window.prompt(en ? 'Enter new 4-digit m-PIN:' : 'नया 4 अंकों का m-PIN डालें:') ?? '').trim()
                       if (!p) return
                       if (!/^\d{4}$/.test(p)) { window.alert(en ? 'Please enter exactly 4 digits.' : 'कृपया ठीक 4 अंक डालें।'); return }
-                      await onSetAppPin(p)
+                      await onSetAppPin(p, pw ? { current_password: pw } : undefined)
                     }
+                  } catch (e: any) {
+                    window.alert(e?.message ?? 'Failed')
                   } finally {
                     setPinBusy(false)
                   }
@@ -1419,10 +1426,17 @@ export function MoreSection({
             type="button"
             disabled={rcBusy}
             onClick={async () => {
+              const pw = window.prompt(en ? 'Confirm your current password to generate new recovery codes:' : 'नए रिकवरी कोड बनाने के लिए अपना मौजूदा पासवर्ड डालें:')
+              if (!pw) return
               setRcBusy(true)
               try {
-                const res = await apiFetch<{ codes: string[] }>('/auth/recovery-codes/generate', { method: 'POST' })
+                const res = await apiFetch<{ codes: string[] }>('/auth/recovery-codes/generate', {
+                  method: 'POST',
+                  body: { current_password: pw },
+                })
                 setRecoveryCodes(res.codes)
+              } catch (e: any) {
+                window.alert(e?.message ?? 'Could not generate recovery codes')
               } finally {
                 setRcBusy(false)
               }

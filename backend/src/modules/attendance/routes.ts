@@ -1,16 +1,18 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import {
+  acquireTxLock,
   withOrgTransaction,
   findClosedSettlementForDate,
   getOrgSettings,
   getWorkerDayRateOnDate,
   isUserAssignedToSite,
+  isUserAssignedToWorker,
   recordAuditLog,
   recordChangeLog,
 } from '../../db/context';
 import { requireAuth, requirePermission } from '../../middleware/auth';
-import { validateBody } from '../../middleware/validate';
+import { validateBody, validateUuidParam } from '../../middleware/validate';
 import { calculateDailyEarnings, inferMarkFromUnits } from '../../calc/engine';
 import { diffDays, isValidISODate, monthBounds, todayIST, toISODateString } from '../../lib/dates';
 import { newId } from '../../lib/crypto';
@@ -163,6 +165,7 @@ router.put(
         if (!settings) throw AppError.notFound('ORG_NOT_FOUND', 'Organization not found');
 
         enforceAttendanceDateRules(req.auth!.role, b.work_date, settings.munshi_backdate_days);
+        await acquireTxLock(tx, `period:${req.auth!.orgId}:${b.work_date}`);
 
         if (req.auth!.role === 'munshi') {
           const assigned = await isUserAssignedToSite(tx, req.auth!.orgId, req.auth!.userId, b.site_id);
@@ -385,9 +388,10 @@ router.put(
   }
 );
 
-/** PUT /api/v1/attendance/:id (edit a single attendance row) */
+/** PUT /api/v1/attendance/:id — SEC-05 & SEC-20: enforce site scoping, 3-unit cap & advisory lock */
 router.put(
   '/attendance/:id',
+  validateUuidParam('id'),
   requirePermission('canMarkAttendance'),
   validateBody(entrySchema.omit({ worker_id: true }).partial()),
   async (req, res, next) => {
@@ -403,9 +407,15 @@ router.put(
         const cur = curRes.rows[0];
         if (!cur) throw AppError.notFound('ATTENDANCE_NOT_FOUND', 'Attendance row not found');
 
+        if (req.auth!.role === 'munshi') {
+          const assigned = await isUserAssignedToSite(tx, req.auth!.orgId, req.auth!.userId, cur.site_id);
+          if (!assigned) throw AppError.forbidden('SITE_NOT_ASSIGNED', 'You are not assigned to this site.');
+        }
+
         const settings = await getOrgSettings(tx, req.auth!.orgId);
         const workDate = toISODateString(cur.work_date);
         enforceAttendanceDateRules(req.auth!.role, workDate, settings?.munshi_backdate_days ?? 2);
+        await acquireTxLock(tx, `period:${req.auth!.orgId}:${workDate}`);
 
         const lockedSettlement = await findClosedSettlementForDate(tx, req.auth!.orgId, workDate);
         if (lockedSettlement || cur.state === 'locked') {
@@ -418,6 +428,20 @@ router.put(
         }
 
         const units = b.units ?? Number(cur.units);
+        const otherUnitsRes = await tx.query<{ other_units: string }>(
+          `select coalesce(sum(units), 0) as other_units
+           from attendance
+           where org_id = $1 and worker_id = $2 and work_date = $3::date
+             and site_id <> $4 and deleted_at is null`,
+          [req.auth!.orgId, cur.worker_id, workDate, cur.site_id]
+        );
+        const otherUnits = Number(otherUnitsRes.rows[0]?.other_units ?? 0);
+        if (otherUnits + units > 3) {
+          throw AppError.unprocessable(
+            'DAILY_UNIT_LIMIT_EXCEEDED',
+            `Worker already has ${otherUnits} units at another site on ${workDate}. Combined units cannot exceed 3.`
+          );
+        }
         const otHours = b.ot_hours ?? Number(cur.ot_hours);
         const mark = b.mark ?? inferMarkFromUnits(units);
         const dayRatePaise = Number(cur.day_rate_paise);
@@ -493,6 +517,10 @@ router.get('/attendance/month', async (req, res, next) => {
     const canSeeMoney = req.auth!.permissions.canViewRatesAndBalances;
 
     const data = await withOrgTransaction(req.auth!.orgId, async (tx) => {
+      if (req.auth!.role === 'munshi') {
+        const assigned = await isUserAssignedToWorker(tx, req.auth!.orgId, req.auth!.userId, workerId);
+        if (!assigned) throw AppError.forbidden('WORKER_NOT_ASSIGNED', 'You are not assigned to this worker.');
+      }
       const r = await tx.query(
         `select id, site_id, work_date::text as work_date, mark, units, ot_hours,
                 day_rate_paise, earned_paise, note, state
@@ -558,9 +586,14 @@ router.post(
     try {
       const b = req.body as z.infer<typeof copySchema>;
       const result = await withOrgTransaction(req.auth!.orgId, async (tx) => {
+        if (req.auth!.role === 'munshi') {
+          const assigned = await isUserAssignedToSite(tx, req.auth!.orgId, req.auth!.userId, b.site_id);
+          if (!assigned) throw AppError.forbidden('SITE_NOT_ASSIGNED', 'You are not assigned to this site.');
+        }
         const settings = await getOrgSettings(tx, req.auth!.orgId);
         if (!settings) throw AppError.notFound('ORG_NOT_FOUND', 'Organization not found');
         enforceAttendanceDateRules(req.auth!.role, b.to_date, settings.munshi_backdate_days);
+        await acquireTxLock(tx, `period:${req.auth!.orgId}:${b.to_date}`);
 
         const locked = await findClosedSettlementForDate(tx, req.auth!.orgId, b.to_date);
         if (locked) throw AppError.conflict('PERIOD_LOCKED', 'Target date is inside a closed settlement.');
@@ -649,6 +682,10 @@ router.post(
     try {
       const b = req.body as z.infer<typeof siteDateSchema>;
       const result = await withOrgTransaction(req.auth!.orgId, async (tx) => {
+        if (req.auth!.role === 'munshi') {
+          const assigned = await isUserAssignedToSite(tx, req.auth!.orgId, req.auth!.userId, b.site_id);
+          if (!assigned) throw AppError.forbidden('SITE_NOT_ASSIGNED', 'You are not assigned to this site.');
+        }
         const r = await tx.query(
           `update attendance set state = 'submitted', rev = rev + 1, updated_by = $1, updated_at = now()
            where org_id = $2 and site_id = $3 and work_date = $4::date and state = 'open' and deleted_at is null
@@ -673,6 +710,10 @@ router.post(
     try {
       const b = req.body as z.infer<typeof siteDateSchema>;
       const result = await withOrgTransaction(req.auth!.orgId, async (tx) => {
+        if (req.auth!.role === 'munshi') {
+          const assigned = await isUserAssignedToSite(tx, req.auth!.orgId, req.auth!.userId, b.site_id);
+          if (!assigned) throw AppError.forbidden('SITE_NOT_ASSIGNED', 'You are not assigned to this site.');
+        }
         const r = await tx.query(
           `update attendance set state = 'locked', rev = rev + 1, updated_by = $1, updated_at = now()
            where org_id = $2 and site_id = $3 and work_date = $4::date and deleted_at is null

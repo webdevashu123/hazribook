@@ -24,40 +24,35 @@ export function createApp() {
   app.use(helmet());
   app.use(
     cors({
-      origin: env.corsOrigin === '*' ? true : env.corsOrigin.split(',').map((s) => s.trim()),
+      origin: (origin, cb) => {
+        // Same-origin / curl / native / server-to-server requests send no Origin header.
+        if (!origin) return cb(null, true);
+        if (env.corsAllowedOrigins === true) return cb(null, true);
+        if (env.corsAllowedOrigins.includes(origin)) return cb(null, true);
+        return cb(null, false);
+      },
       credentials: true,
     })
   );
   app.use(express.json({ limit: '1mb' }));
 
-  // Free in-memory general API rate limit (120 req/min/user or IP — replaces paid Redis)
+  // Fast IP-based general API guard (auth-heavy routes also enforce DB-backed limits)
   const apiLimiter = new SlidingWindowRateLimiter(env.rateLimitApiPerMin, 60_000);
-  app.use('/api/v1', rateLimitMiddleware(apiLimiter, (req) => `api:${req.auth?.userId ?? req.ip ?? 'unknown'}`));
+  app.use('/api/v1', rateLimitMiddleware(apiLimiter, (req) => `api:${req.ip ?? 'unknown'}`));
 
-  // Health check (verifies live DB connectivity without exposing credentials)
+  // Minimal public health check (SEC-22: avoids leaking table count / DB error details publicly)
   app.get('/health', async (_req, res) => {
     let dbConnected = false;
-    let tableCount: number | null = null;
-    let dbErrorCode: string | null = null;
     try {
       const db = getDb();
-      const r = await db.query<{ c: number }>(
-        `select count(*)::int as c from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'`
-      );
+      await db.query('select 1');
       dbConnected = true;
-      tableCount = Number(r.rows[0]?.c ?? 0);
-    } catch (err: any) {
+    } catch {
       dbConnected = false;
-      dbErrorCode = typeof err?.code === 'string' ? err.code : (err?.name ?? 'DB_ERROR');
     }
     res.status(dbConnected ? 200 : 503).json({
       ok: dbConnected,
       service: 'hazribook-api',
-      auth_mode: 'password-google-no-otp',
-      db_configured: Boolean(env.databaseUrl),
-      db_connected: dbConnected,
-      table_count: tableCount,
-      ...(dbErrorCode ? { db_error_code: dbErrorCode } : {}),
     });
   });
 

@@ -2,11 +2,11 @@ import type { Request, Response, NextFunction } from 'express';
 import { AppError } from '../lib/errors';
 import { env } from '../config/env';
 
-export function notFoundHandler(req: Request, res: Response) {
+export function notFoundHandler(_req: Request, res: Response) {
   res.status(404).json({
     error: {
       code: 'ROUTE_NOT_FOUND',
-      message: `No route found for ${req.method} ${req.path}`,
+      message: 'API route not found.',
       details: {},
     },
   });

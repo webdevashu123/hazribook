@@ -1,8 +1,9 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { withOrgTransaction, recordAuditLog } from '../../db/context';
+import { isUserAssignedToSite, withOrgTransaction, recordAuditLog } from '../../db/context';
 import { requireAuth, requirePermission } from '../../middleware/auth';
-import { validateBody } from '../../middleware/validate';
+import { validateBody, validateUuidParam } from '../../middleware/validate';
+import { dbRateLimitMiddleware } from '../../lib/rateLimit';
 import { buildWhatsAppSummaryMessage, formatINRPaise, summarizeWorkerPeriod } from '../../calc/engine';
 import { buildCleanWhatsAppCaption, buildWorkerStatementPdf, buildWorkerStatementPdfFilename } from '../../lib/statementPdf';
 import { formatMonthLabel, todayIST, toISODateString } from '../../lib/dates';
@@ -11,6 +12,13 @@ import { AppError } from '../../lib/errors';
 
 const router = Router();
 router.use(requireAuth);
+
+const whatsappRateLimit = dbRateLimitMiddleware({
+  name: 'wa_send',
+  maxRequests: 10,
+  windowMs: 60 * 60_000,
+  keyFn: (req) => `${req.auth?.orgId ?? 'anon'}:${String(req.body?.worker_id ?? req.ip ?? 'x')}`,
+});
 
 const workerStmtSchema = z.object({
   worker_id: z.string().uuid(),
@@ -192,10 +200,10 @@ async function fetchWorkerStatementData(
   });
 }
 
-/** GET /api/v1/sites/:id/overview?date=YYYY-MM-DD (B2: single-call Home overview) */
-router.get('/sites/:id/overview', async (req, res, next) => {
+/** GET /api/v1/sites/:id/overview?date=YYYY-MM-DD (SEC-05: enforce munshi site scoping) */
+router.get('/sites/:id/overview', validateUuidParam('id'), async (req, res, next) => {
   try {
-    const siteId = req.params.id;
+    const siteId = String(req.params.id);
     const dateStr = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)
       ? req.query.date
       : todayIST();
@@ -203,6 +211,10 @@ router.get('/sites/:id/overview', async (req, res, next) => {
     const canSeeMoney = req.auth!.permissions.canViewRatesAndBalances;
 
     const overview = await withOrgTransaction(req.auth!.orgId, async (tx) => {
+      if (req.auth!.role === 'munshi') {
+        const assigned = await isUserAssignedToSite(tx, req.auth!.orgId, req.auth!.userId, siteId);
+        if (!assigned) throw AppError.forbidden('SITE_NOT_ASSIGNED', 'You are not assigned to this site.');
+      }
       const siteCheck = await tx.query<{ id: string; name: string }>(
         `select id, name from sites where id = $1 and org_id = $2 and deleted_at is null`,
         [siteId, req.auth!.orgId]
@@ -292,32 +304,51 @@ router.get('/sites/:id/overview', async (req, res, next) => {
   }
 });
 
-/** GET /api/v1/dashboard/summary?date=YYYY-MM-DD (PRD H5) */
+/** GET /api/v1/dashboard/summary?date=YYYY-MM-DD (SEC-05: munshi scoped to assigned sites) */
 router.get('/dashboard/summary', async (req, res, next) => {
   try {
     const dateStr = typeof req.query.date === 'string' ? req.query.date.trim() : todayIST();
     const monthStart = `${dateStr.slice(0, 7)}-01`;
     const canSeeMoney = req.auth!.permissions.canViewRatesAndBalances;
+    const isMunshi = req.auth!.role === 'munshi';
 
     const summary = await withOrgTransaction(req.auth!.orgId, async (tx) => {
       const todayAtt = await tx.query<{ present: string; absent: string; units: string; cost: string }>(
-        `select
-           count(*) filter (where units > 0)::int as present,
-           count(*) filter (where units = 0)::int as absent,
-           coalesce(sum(units), 0) as units,
-           coalesce(sum(earned_paise), 0)::bigint as cost
-         from attendance
-         where org_id = $1 and work_date = $2::date and deleted_at is null`,
-        [req.auth!.orgId, dateStr]
+        isMunshi
+          ? `select
+               count(*) filter (where a.units > 0)::int as present,
+               count(*) filter (where a.units = 0)::int as absent,
+               coalesce(sum(a.units), 0) as units,
+               coalesce(sum(a.earned_paise), 0)::bigint as cost
+             from attendance a
+             join site_members sm on sm.site_id = a.site_id and sm.org_id = a.org_id and sm.user_id = $3 and sm.deleted_at is null
+             where a.org_id = $1 and a.work_date = $2::date and a.deleted_at is null`
+          : `select
+               count(*) filter (where units > 0)::int as present,
+               count(*) filter (where units = 0)::int as absent,
+               coalesce(sum(units), 0) as units,
+               coalesce(sum(earned_paise), 0)::bigint as cost
+             from attendance
+             where org_id = $1 and work_date = $2::date and deleted_at is null`,
+        isMunshi ? [req.auth!.orgId, dateStr, req.auth!.userId] : [req.auth!.orgId, dateStr]
       );
 
       const totals = await tx.query<{ workers: string; outstanding: string; advance_excess: string }>(
-        `select
-           count(*)::int as workers,
-           coalesce(sum(case when balance_paise > 0 then balance_paise else 0 end), 0)::bigint as outstanding,
-           coalesce(sum(case when balance_paise < 0 then abs(balance_paise) else 0 end), 0)::bigint as advance_excess
-         from worker_balance where org_id = $1`,
-        [req.auth!.orgId]
+        isMunshi
+          ? `select
+               count(*)::int as workers,
+               0::bigint as outstanding,
+               0::bigint as advance_excess
+             from workers w
+             where w.org_id = $1 and w.deleted_at is null
+               and exists (select 1 from worker_sites ws join site_members sm on sm.site_id = ws.site_id and sm.org_id = ws.org_id
+                           where ws.worker_id = w.id and sm.user_id = $2 and ws.deleted_at is null and sm.deleted_at is null)`
+          : `select
+               count(*)::int as workers,
+               coalesce(sum(case when balance_paise > 0 then balance_paise else 0 end), 0)::bigint as outstanding,
+               coalesce(sum(case when balance_paise < 0 then abs(balance_paise) else 0 end), 0)::bigint as advance_excess
+             from worker_balance where org_id = $1`,
+        isMunshi ? [req.auth!.orgId, req.auth!.userId] : [req.auth!.orgId]
       );
 
       const advMonth = await tx.query<{ s: string }>(
@@ -369,10 +400,10 @@ router.get('/dashboard/summary', async (req, res, next) => {
   }
 });
 
-/** POST /api/v1/reports/worker-statement (PRD H1 + fixed WhatsApp message!) */
+/** POST /api/v1/reports/worker-statement (SEC-04: require financial view permission) */
 router.post(
   '/reports/worker-statement',
-  requirePermission('canGenerateReports'),
+  requirePermission('canViewRatesAndBalances'),
   validateBody(workerStmtSchema),
   async (req, res, next) => {
     try {
@@ -528,7 +559,7 @@ router.post(
  */
 router.post(
   '/reports/worker-statement/pdf',
-  requirePermission('canGenerateReports'),
+  requirePermission('canViewRatesAndBalances'),
   validateBody(workerStmtSchema),
   async (req, res, next) => {
     try {
@@ -557,8 +588,9 @@ router.post(
  */
 router.post(
   '/reports/worker-statement/send-whatsapp',
-  requirePermission('canGenerateReports'),
+  requirePermission('canRecordMoney'),
   validateBody(workerStmtSchema),
+  whatsappRateLimit,
   async (req, res, next) => {
     try {
       const b = req.body as z.infer<typeof workerStmtSchema>;
@@ -1085,7 +1117,7 @@ router.post(
   }
 );
 
-/** POST /api/v1/reports/muster-roll (Full 1–31 color-ready attendance matrix) */
+/** POST /api/v1/reports/muster-roll — SEC-04: munshi site-scoping & redact earnings when rates hidden */
 router.post(
   '/reports/muster-roll',
   requirePermission('canGenerateReports'),
@@ -1093,7 +1125,15 @@ router.post(
   async (req, res, next) => {
     try {
       const b = req.body as z.infer<typeof musterSchema>;
+      const canSeeMoney = req.auth!.permissions.canViewRatesAndBalances;
       const data = await withOrgTransaction(req.auth!.orgId, async (tx) => {
+        if (req.auth!.role === 'munshi') {
+          if (!b.site_id) {
+            throw AppError.forbidden('SITE_REQUIRED', 'Munshi can only request muster roll for an assigned site.');
+          }
+          const assigned = await isUserAssignedToSite(tx, req.auth!.orgId, req.auth!.userId, b.site_id);
+          if (!assigned) throw AppError.forbidden('SITE_NOT_ASSIGNED', 'You are not assigned to this site.');
+        }
         const orgRes = await tx.query<{ name: string }>(`select name from organizations where id = $1`, [req.auth!.orgId]);
         let siteName = 'All Sites';
         const params: unknown[] = [req.auth!.orgId, b.period_start, b.period_end];
@@ -1199,9 +1239,9 @@ router.post(
             });
             return {
               ...rest,
-              attendance_earned_paise: s.attendanceEarnedPaise,
-              piece_earned_paise: s.pieceEarnedPaise,
-              total_earned_paise: s.earnedPaise,
+              attendance_earned_paise: canSeeMoney ? s.attendanceEarnedPaise : null,
+              piece_earned_paise: canSeeMoney ? s.pieceEarnedPaise : null,
+              total_earned_paise: canSeeMoney ? s.earnedPaise : null,
             };
           });
         const payload = {
@@ -1210,9 +1250,9 @@ router.post(
           period_start: b.period_start,
           period_end: b.period_end,
           totals: {
-            attendance_earned_paise: finalRows.reduce((s, r) => s + r.attendance_earned_paise, 0),
-            piece_earned_paise: finalRows.reduce((s, r) => s + r.piece_earned_paise, 0),
-            total_earned_paise: finalRows.reduce((s, r) => s + r.total_earned_paise, 0),
+            attendance_earned_paise: canSeeMoney ? finalRows.reduce((s, r) => s + Number(r.attendance_earned_paise ?? 0), 0) : null,
+            piece_earned_paise: canSeeMoney ? finalRows.reduce((s, r) => s + Number(r.piece_earned_paise ?? 0), 0) : null,
+            total_earned_paise: canSeeMoney ? finalRows.reduce((s, r) => s + Number(r.total_earned_paise ?? 0), 0) : null,
           },
           rows: finalRows,
         };
@@ -1304,8 +1344,8 @@ router.post(
   }
 );
 
-/** GET /api/v1/exports/:id */
-router.get('/exports/:id', async (req, res, next) => {
+/** GET /api/v1/exports/:id — SEC-05: require financial report permission & valid UUID */
+router.get('/exports/:id', validateUuidParam('id'), requirePermission('canViewRatesAndBalances'), async (req, res, next) => {
   try {
     const exp = await withOrgTransaction(req.auth!.orgId, async (tx) => {
       const r = await tx.query(

@@ -57,7 +57,8 @@ export async function purgeRecordsOlderThan2Years(db: DbClient): Promise<{
     const aud = await tx.query(`delete from audit_log where created_at < $1::timestamptz`, [cutoffIso]);
     const chg = await tx.query(`delete from change_log where created_at < $1::timestamptz`, [cutoffIso]);
     const syn = await tx.query(`delete from sync_ops where created_at < $1::timestamptz`, [cutoffIso]);
-    const idem = await tx.query(`delete from idempotency_keys where created_at < $1::timestamptz`, [cutoffIso]);
+    const idem = await tx.query(`delete from idempotency_keys where created_at < now() - interval '72 hours'`);
+    const rl = await tx.query(`delete from rate_limit_buckets where updated_at < now() - interval '1 hour'`).catch(() => ({ rowCount: 0 }));
     const tok = await tx.query(
       `delete from refresh_tokens
        where expires_at < now() - interval '7 days'
@@ -84,6 +85,7 @@ export async function purgeRecordsOlderThan2Years(db: DbClient): Promise<{
         change_log: chg.rowCount,
         sync_ops: syn.rowCount,
         idempotency_keys: idem.rowCount,
+        rate_limit_buckets: rl.rowCount,
         refresh_tokens: tok.rowCount,
         invitations: inv.rowCount,
       },

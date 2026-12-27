@@ -46,12 +46,27 @@ var require_env = __commonJS({
     var dotenv_1 = __importDefault(require("dotenv"));
     var path_1 = __importDefault(require("path"));
     dotenv_1.default.config({ path: path_1.default.resolve(process.cwd(), ".env") });
+    var DEFAULT_PROD_ORIGINS = ["https://hazribook-app.vercel.app"];
+    function parseCorsOrigins(raw, isProd) {
+      const trimmed = (raw ?? "").trim();
+      if (!trimmed || trimmed === "*") {
+        return isProd ? DEFAULT_PROD_ORIGINS : true;
+      }
+      const list = trimmed.split(",").map((s) => s.trim()).filter((s) => s && s !== "*");
+      if (list.length === 0) {
+        return isProd ? DEFAULT_PROD_ORIGINS : true;
+      }
+      return list;
+    }
     exports2.env = {
       nodeEnv: process.env.NODE_ENV ?? "development",
       isProd: process.env.NODE_ENV === "production",
       port: Number(process.env.PORT ?? 4e3),
-      corsOrigin: process.env.CORS_ORIGIN ?? "*",
+      corsOrigin: process.env.CORS_ORIGIN ?? "",
+      corsAllowedOrigins: parseCorsOrigins(process.env.CORS_ORIGIN, process.env.NODE_ENV === "production"),
       databaseUrl: (process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.POSTGRES_PRISMA_URL || process.env.POSTGRES_URL_NON_POOLING || "").trim(),
+      pgCaCert: (process.env.PG_CA_CERT ?? "").replace(/\\n/g, "\n").trim(),
+      pgSslRejectUnauthorized: process.env.PG_SSL_REJECT_UNAUTHORIZED !== void 0 ? process.env.PG_SSL_REJECT_UNAUTHORIZED.toLowerCase() !== "false" : Boolean((process.env.PG_CA_CERT ?? "").trim()),
       pgliteDataDir: process.env.PGLITE_DATA_DIR ?? "./.local-pgdata",
       runMigrationsOnStart: (process.env.RUN_MIGRATIONS_ON_START ?? "true").toLowerCase() === "true",
       jwtAccessSecret: process.env.JWT_ACCESS_SECRET && process.env.JWT_ACCESS_SECRET.length >= 16 ? process.env.JWT_ACCESS_SECRET : "hazribook-dev-only-jwt-secret-change-in-production-2026",
@@ -63,7 +78,7 @@ var require_env = __commonJS({
       rateLimitApiPerMin: Number(process.env.RATE_LIMIT_API_PER_MIN ?? 120),
       minAppVersion: process.env.MIN_APP_VERSION ?? "1.0.0",
       latestAppVersion: process.env.LATEST_APP_VERSION ?? "1.0.0",
-      appJoinBaseUrl: (process.env.APP_JOIN_BASE_URL ?? "https://hazribook.app/join").replace(/\/$/, "")
+      appJoinBaseUrl: (process.env.APP_JOIN_BASE_URL ?? "https://hazribook-app.vercel.app/join").replace(/\/$/, "")
     };
     if (exports2.env.isProd) {
       if (!exports2.env.databaseUrl) {
@@ -126,9 +141,11 @@ var require_client = __commonJS({
     exports2.initDb = initDb;
     exports2.setDb = setDb;
     exports2.getDb = getDb;
+    exports2.hasDb = hasDb;
     var pg_1 = require("pg");
     var env_1 = require_env();
     var activeDb = null;
+    var warnedInsecureSsl = false;
     function createPgClient(connectionString) {
       const isLocal = connectionString.includes("localhost") || connectionString.includes("127.0.0.1");
       let cleanConn = connectionString;
@@ -141,12 +158,26 @@ var require_client = __commonJS({
           cleanConn = connectionString;
         }
       }
+      let sslConfig;
+      if (!isLocal) {
+        if (env_1.env.pgCaCert) {
+          sslConfig = { rejectUnauthorized: true, ca: env_1.env.pgCaCert };
+        } else if (env_1.env.pgSslRejectUnauthorized) {
+          sslConfig = { rejectUnauthorized: true };
+        } else {
+          if (!warnedInsecureSsl && env_1.env.isProd) {
+            warnedInsecureSsl = true;
+            console.warn("[db] PG_CA_CERT is not set; TLS cert verification is relaxed for pooler compatibility. Set PG_CA_CERT in production to pin Supabase CA.");
+          }
+          sslConfig = { rejectUnauthorized: false };
+        }
+      }
       const pool = new pg_1.Pool({
         connectionString: cleanConn,
         max: process.env.VERCEL ? 3 : 10,
         idleTimeoutMillis: process.env.VERCEL ? 1e4 : 3e4,
         connectionTimeoutMillis: 1e4,
-        ssl: isLocal ? void 0 : { rejectUnauthorized: false }
+        ssl: sslConfig
       });
       return {
         kind: "pg",
@@ -238,6 +269,9 @@ var require_client = __commonJS({
       }
       return activeDb;
     }
+    function hasDb() {
+      return Boolean(activeDb);
+    }
   }
 });
 
@@ -291,7 +325,9 @@ var require_rateLimit = __commonJS({
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.SlidingWindowRateLimiter = void 0;
     exports2.rateLimitMiddleware = rateLimitMiddleware;
+    exports2.dbRateLimitMiddleware = dbRateLimitMiddleware;
     var errors_1 = require_errors();
+    var client_1 = require_client();
     var SlidingWindowRateLimiter = class {
       maxRequests;
       windowMs;
@@ -345,6 +381,58 @@ var require_rateLimit = __commonJS({
         next();
       };
     }
+    function dbRateLimitMiddleware(opts) {
+      const memFallback = new SlidingWindowRateLimiter(opts.maxRequests, opts.windowMs);
+      const windowSeconds = Math.max(1, Math.ceil(opts.windowMs / 1e3));
+      return async (req, res, next) => {
+        const rawKey = `${opts.name}:${opts.keyFn(req)}`.slice(0, 200);
+        if (!(0, client_1.hasDb)()) {
+          const r = memFallback.check(rawKey);
+          if (!r.allowed) {
+            res.setHeader("Retry-After", String(r.retryAfterSeconds));
+            return next(errors_1.AppError.tooManyRequests("RATE_LIMITED", `Too many requests. Please try again in ${r.retryAfterSeconds} seconds.`));
+          }
+          return next();
+        }
+        try {
+          const db = (0, client_1.getDb)();
+          const result = await db.query(`insert into rate_limit_buckets (bucket_key, window_start, count, updated_at)
+         values ($1, now(), 1, now())
+         on conflict (bucket_key) do update
+         set count = case
+               when rate_limit_buckets.window_start + ($2::text || ' seconds')::interval <= now()
+                 then 1
+               else rate_limit_buckets.count + 1
+             end,
+             window_start = case
+               when rate_limit_buckets.window_start + ($2::text || ' seconds')::interval <= now()
+                 then now()
+               else rate_limit_buckets.window_start
+             end,
+             updated_at = now()
+         returning count, window_start`, [rawKey, String(windowSeconds)]);
+          const row = result.rows[0];
+          if (row && Number(row.count) > opts.maxRequests) {
+            const ws = new Date(row.window_start).getTime();
+            const retryAfterSeconds = Math.max(1, Math.ceil((ws + opts.windowMs - Date.now()) / 1e3));
+            res.setHeader("Retry-After", String(retryAfterSeconds));
+            return next(errors_1.AppError.tooManyRequests("RATE_LIMITED", `Too many requests. Please try again in ${retryAfterSeconds} seconds.`));
+          }
+          if (Math.random() < 0.01) {
+            void db.query(`delete from rate_limit_buckets where updated_at < now() - interval '1 hour'`).catch(() => {
+            });
+          }
+          return next();
+        } catch {
+          const r = memFallback.check(rawKey);
+          if (!r.allowed) {
+            res.setHeader("Retry-After", String(r.retryAfterSeconds));
+            return next(errors_1.AppError.tooManyRequests("RATE_LIMITED", `Too many requests. Please try again in ${r.retryAfterSeconds} seconds.`));
+          }
+          return next();
+        }
+      };
+    }
   }
 });
 
@@ -357,11 +445,11 @@ var require_errorHandler = __commonJS({
     exports2.errorHandler = errorHandler;
     var errors_1 = require_errors();
     var env_1 = require_env();
-    function notFoundHandler(req, res) {
+    function notFoundHandler(_req, res) {
       res.status(404).json({
         error: {
           code: "ROUTE_NOT_FOUND",
-          message: `No route found for ${req.method} ${req.path}`,
+          message: "API route not found.",
           details: {}
         }
       });
@@ -425,19 +513,30 @@ var require_crypto = __commonJS({
     };
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.hashPassword = hashPassword;
+    exports2.hashPasswordAsync = hashPasswordAsync;
     exports2.verifyPassword = verifyPassword;
+    exports2.verifyPasswordAsync = verifyPasswordAsync;
+    exports2.dummyPasswordVerify = dummyPasswordVerify;
     exports2.sha256 = sha256;
     exports2.generateOpaqueToken = generateOpaqueToken;
     exports2.newId = newId;
     exports2.generateInviteCode = generateInviteCode;
+    exports2.generateRecoveryCodeUniform = generateRecoveryCodeUniform;
     exports2.encryptField = encryptField;
     exports2.decryptField = decryptField;
     exports2.extractLast4 = extractLast4;
     var crypto_1 = __importDefault(require("crypto"));
+    var util_1 = require("util");
     var env_1 = require_env();
+    var scryptAsync = (0, util_1.promisify)(crypto_1.default.scrypt);
     function hashPassword(password) {
       const salt = crypto_1.default.randomBytes(16).toString("hex");
       const derived = crypto_1.default.scryptSync(password, salt, 64).toString("hex");
+      return `${salt}:${derived}`;
+    }
+    async function hashPasswordAsync(password) {
+      const salt = crypto_1.default.randomBytes(16).toString("hex");
+      const derived = (await scryptAsync(password, salt, 64)).toString("hex");
       return `${salt}:${derived}`;
     }
     function verifyPassword(password, storedHash) {
@@ -452,6 +551,22 @@ var require_crypto = __commonJS({
         return false;
       return crypto_1.default.timingSafeEqual(expected, actual);
     }
+    async function verifyPasswordAsync(password, storedHash) {
+      if (!storedHash || !storedHash.includes(":"))
+        return false;
+      const [salt, keyHex] = storedHash.split(":");
+      if (!salt || !keyHex)
+        return false;
+      const expected = Buffer.from(keyHex, "hex");
+      const actual = await scryptAsync(password, salt, expected.length);
+      if (expected.length !== actual.length)
+        return false;
+      return crypto_1.default.timingSafeEqual(expected, actual);
+    }
+    var DUMMY_SCRYPT_HASH = hashPassword("hazribook-timing-equalization-dummy");
+    async function dummyPasswordVerify(password) {
+      await verifyPasswordAsync(password, DUMMY_SCRYPT_HASH);
+    }
     function sha256(value) {
       return crypto_1.default.createHash("sha256").update(value).digest("hex");
     }
@@ -463,39 +578,56 @@ var require_crypto = __commonJS({
     }
     var INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     function generateInviteCode(length = 6) {
-      const bytes = crypto_1.default.randomBytes(length);
       let out = "";
       for (let i = 0; i < length; i++) {
-        out += INVITE_ALPHABET[bytes[i] % INVITE_ALPHABET.length];
+        out += INVITE_ALPHABET[crypto_1.default.randomInt(0, INVITE_ALPHABET.length)];
       }
       return out;
     }
-    function getEncKey() {
+    var RECOVERY_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+    function generateRecoveryCodeUniform() {
+      let out = "";
+      for (let i = 0; i < 8; i++) {
+        out += RECOVERY_ALPHABET[crypto_1.default.randomInt(0, RECOVERY_ALPHABET.length)];
+      }
+      return `${out.slice(0, 4)}-${out.slice(4, 8)}`;
+    }
+    function getEncKeyV1() {
+      return Buffer.from(crypto_1.default.hkdfSync("sha256", Buffer.from(env_1.env.fieldEncryptionKey, "utf8"), Buffer.from("hazribook-field-enc-salt-v1", "utf8"), Buffer.from("aes-256-gcm-field-key", "utf8"), 32));
+    }
+    function getLegacyEncKey() {
       return crypto_1.default.createHash("sha256").update(env_1.env.fieldEncryptionKey).digest();
     }
     function encryptField(plainText) {
       if (!plainText)
         return null;
       const iv = crypto_1.default.randomBytes(12);
-      const cipher = crypto_1.default.createCipheriv("aes-256-gcm", getEncKey(), iv);
+      const cipher = crypto_1.default.createCipheriv("aes-256-gcm", getEncKeyV1(), iv);
       const enc = Buffer.concat([cipher.update(plainText, "utf8"), cipher.final()]);
       const tag = cipher.getAuthTag();
-      return `${iv.toString("base64")}.${tag.toString("base64")}.${enc.toString("base64")}`;
+      return `v1:${iv.toString("base64")}.${tag.toString("base64")}.${enc.toString("base64")}`;
     }
     function decryptField(encrypted) {
       if (!encrypted)
         return null;
-      const parts = encrypted.split(".");
-      if (parts.length !== 3)
+      try {
+        const isV1 = encrypted.startsWith("v1:");
+        const payload = isV1 ? encrypted.slice(3) : encrypted;
+        const parts = payload.split(".");
+        if (parts.length !== 3)
+          return null;
+        const [ivB64, tagB64, dataB64] = parts;
+        const key = isV1 ? getEncKeyV1() : getLegacyEncKey();
+        const decipher = crypto_1.default.createDecipheriv("aes-256-gcm", key, Buffer.from(ivB64, "base64"));
+        decipher.setAuthTag(Buffer.from(tagB64, "base64"));
+        const plain = Buffer.concat([
+          decipher.update(Buffer.from(dataB64, "base64")),
+          decipher.final()
+        ]);
+        return plain.toString("utf8");
+      } catch {
         return null;
-      const [ivB64, tagB64, dataB64] = parts;
-      const decipher = crypto_1.default.createDecipheriv("aes-256-gcm", getEncKey(), Buffer.from(ivB64, "base64"));
-      decipher.setAuthTag(Buffer.from(tagB64, "base64"));
-      const plain = Buffer.concat([
-        decipher.update(Buffer.from(dataB64, "base64")),
-        decipher.final()
-      ]);
-      return plain.toString("utf8");
+      }
     }
     function extractLast4(raw) {
       if (!raw)
@@ -522,6 +654,7 @@ var require_jwt = __commonJS({
     var env_1 = require_env();
     function signAccessToken(payload) {
       const token = jsonwebtoken_1.default.sign(payload, env_1.env.jwtAccessSecret, {
+        algorithm: "HS256",
         expiresIn: env_1.env.jwtAccessTtlSeconds,
         issuer: "hazribook-api"
       });
@@ -529,6 +662,7 @@ var require_jwt = __commonJS({
     }
     function verifyAccessToken(token) {
       const decoded = jsonwebtoken_1.default.verify(token, env_1.env.jwtAccessSecret, {
+        algorithms: ["HS256"],
         issuer: "hazribook-api"
       });
       if (!decoded.sub || !decoded.org_id || !decoded.role) {
@@ -586,6 +720,8 @@ var require_validate = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.validateBody = validateBody;
+    exports2.isUuid = isUuid;
+    exports2.validateUuidParam = validateUuidParam;
     var errors_1 = require_errors();
     function validateBody(schema) {
       return (req, _res, next) => {
@@ -599,6 +735,19 @@ var require_validate = __commonJS({
           }));
         }
         req.body = parsed.data;
+        next();
+      };
+    }
+    var UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    function isUuid(val) {
+      return typeof val === "string" && UUID_REGEX.test(val);
+    }
+    function validateUuidParam(paramName = "id") {
+      return (req, _res, next) => {
+        const val = req.params[paramName];
+        if (!isUuid(val)) {
+          return next(errors_1.AppError.badRequest("INVALID_ID", `Invalid UUID for parameter '${paramName}'.`));
+        }
         next();
       };
     }
@@ -671,6 +820,9 @@ var require_idempotency = __commonJS({
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.idempotencyMiddleware = idempotencyMiddleware;
     var client_1 = require_client();
+    var crypto_1 = require_crypto();
+    var errors_1 = require_errors();
+    var MAX_IDEM_KEY_LENGTH = 128;
     function idempotencyMiddleware() {
       return async (req, res, next) => {
         if (req.method !== "POST" && req.method !== "PUT")
@@ -678,20 +830,32 @@ var require_idempotency = __commonJS({
         const idemKey = req.header("Idempotency-Key")?.trim();
         if (!idemKey || !req.auth)
           return next();
+        if (idemKey.length > MAX_IDEM_KEY_LENGTH) {
+          return next(errors_1.AppError.badRequest("INVALID_IDEMPOTENCY_KEY", `Idempotency-Key must be at most ${MAX_IDEM_KEY_LENGTH} characters.`));
+        }
+        const requestHash = (0, crypto_1.sha256)(JSON.stringify({
+          m: req.method,
+          p: req.originalUrl,
+          b: req.body ?? null
+        }));
         try {
           const db = (0, client_1.getDb)();
-          const existing = await db.query(`select status_code, response_body
+          const existing = await db.query(`select status_code, response_body, request_hash
          from idempotency_keys
          where org_id = $1 and user_id = $2 and idem_key = $3`, [req.auth.orgId, req.auth.userId, idemKey]);
           if (existing.rows.length > 0) {
+            const cached = existing.rows[0];
+            if (cached.request_hash && cached.request_hash !== requestHash) {
+              return next(errors_1.AppError.conflict("IDEMPOTENCY_CONFLICT", "This Idempotency-Key was already used with a different request payload."));
+            }
             res.setHeader("X-Idempotent-Replay", "true");
-            return res.status(existing.rows[0].status_code).json(existing.rows[0].response_body);
+            return res.status(cached.status_code).json(cached.response_body);
           }
           const originalJson = res.json.bind(res);
           res.json = (body) => {
             if (res.statusCode < 500 && req.auth) {
-              void db.query(`insert into idempotency_keys (org_id, user_id, idem_key, method, path, status_code, response_body)
-               values ($1, $2, $3, $4, $5, $6, $7::jsonb)
+              void db.query(`insert into idempotency_keys (org_id, user_id, idem_key, method, path, status_code, response_body, request_hash)
+               values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)
                on conflict (org_id, user_id, idem_key) do nothing`, [
                 req.auth.orgId,
                 req.auth.userId,
@@ -699,7 +863,8 @@ var require_idempotency = __commonJS({
                 req.method,
                 req.originalUrl,
                 res.statusCode,
-                JSON.stringify(body)
+                JSON.stringify(body),
+                requestHash
               ]).catch(() => {
               });
             }
@@ -796,13 +961,30 @@ var require_routes = __commonJS({
     var rbac_1 = require_rbac();
     var rateLimit_1 = require_rateLimit();
     var router = (0, express_1.Router)();
-    var authLimiter = new rateLimit_1.SlidingWindowRateLimiter(env_1.env.rateLimitAuthPerMin, 6e4);
-    var authRateLimit = (0, rateLimit_1.rateLimitMiddleware)(authLimiter, (req) => `auth:${req.ip ?? "unknown"}`);
+    var authRateLimit = (0, rateLimit_1.dbRateLimitMiddleware)({
+      name: "auth",
+      maxRequests: env_1.env.rateLimitAuthPerMin,
+      windowMs: 6e4,
+      keyFn: (req) => req.ip ?? "unknown"
+    });
+    var pinRateLimit = (0, rateLimit_1.dbRateLimitMiddleware)({
+      name: "pin",
+      maxRequests: 8,
+      windowMs: 6e4,
+      keyFn: (req) => req.auth?.userId ?? req.ip ?? "unknown"
+    });
+    function lockoutMinutesForFailures(fails) {
+      if (fails >= 15)
+        return 24 * 60;
+      if (fails >= 10)
+        return 60;
+      return 15;
+    }
     var registerSchema = zod_1.z.object({
       name: zod_1.z.string().trim().min(1).max(100),
       email: zod_1.z.string().trim().email().optional(),
       phone: zod_1.z.string().trim().optional(),
-      password: zod_1.z.string().min(6, "Password must be at least 6 characters").max(128),
+      password: zod_1.z.string().min(8, "Password must be at least 8 characters").max(128),
       org_name: zod_1.z.string().trim().min(1).max(120).optional(),
       language: zod_1.z.enum(["hi", "en", "hinglish"]).default("hi"),
       device_name: zod_1.z.string().trim().max(100).optional(),
@@ -832,7 +1014,7 @@ var require_routes = __commonJS({
       name: zod_1.z.string().trim().min(1).max(100),
       email: zod_1.z.string().trim().email().optional(),
       phone: zod_1.z.string().trim().optional(),
-      password: zod_1.z.string().min(6).max(128),
+      password: zod_1.z.string().min(8, "Password must be at least 8 characters").max(128),
       device_name: zod_1.z.string().trim().max(100).optional(),
       platform: zod_1.z.enum(["android", "ios", "web"]).default("android"),
       app_version: zod_1.z.string().trim().max(32).optional()
@@ -849,17 +1031,29 @@ var require_routes = __commonJS({
     var appPinSchema = zod_1.z.object({
       pin: zod_1.z.string().trim().regex(/^\d{4}$/, "m-PIN must be exactly 4 digits")
     });
+    var setAppPinSchema = zod_1.z.object({
+      pin: zod_1.z.string().trim().regex(/^\d{4}$/, "m-PIN must be exactly 4 digits"),
+      current_password: zod_1.z.string().min(1).optional(),
+      current_pin: zod_1.z.string().trim().regex(/^\d{4}$/).optional()
+    });
+    var deleteAppPinSchema = zod_1.z.object({
+      current_password: zod_1.z.string().min(1).optional(),
+      current_pin: zod_1.z.string().trim().regex(/^\d{4}$/).optional()
+    }).optional();
+    var recoveryGenSchema = zod_1.z.object({
+      current_password: zod_1.z.string().min(1).optional()
+    }).optional();
     var preferencesSchema = zod_1.z.object({
       lang: zod_1.z.enum(["hi", "en", "hinglish"]).optional()
     });
     var resetWithCodeSchema = zod_1.z.object({
       identifier: zod_1.z.string().trim().min(3),
       code: zod_1.z.string().trim().min(6).max(20),
-      new_password: zod_1.z.string().min(6, "Password must be at least 6 characters").max(128)
+      new_password: zod_1.z.string().min(8, "Password must be at least 8 characters").max(128)
     });
     var changePasswordSchema = zod_1.z.object({
       current_password: zod_1.z.string().min(1),
-      new_password: zod_1.z.string().min(6, "Password must be at least 6 characters").max(128)
+      new_password: zod_1.z.string().min(8, "Password must be at least 8 characters").max(128)
     });
     var recoveryTablesReady = false;
     async function ensureRecoveryTables(db) {
@@ -870,29 +1064,27 @@ var require_routes = __commonJS({
       id uuid primary key,
       user_id uuid not null references users(id) on delete cascade,
       code_hash text not null,
+      code_lookup text,
       used_at timestamptz,
       created_at timestamptz not null default now()
     );
+    alter table recovery_codes add column if not exists code_lookup text;
     create table if not exists password_resets (
       id uuid primary key,
       user_id uuid not null references users(id) on delete cascade,
       code_hash text not null,
+      code_lookup text,
       expires_at timestamptz not null,
       created_by uuid references users(id),
       used_at timestamptz,
       created_at timestamptz not null default now()
     );
+    alter table password_resets add column if not exists code_lookup text;
   `);
       recoveryTablesReady = true;
     }
     function generateRecoveryCode() {
-      const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-      const bytes = (0, crypto_1.generateOpaqueToken)(12);
-      let out = "";
-      for (let i = 0; i < 8; i++) {
-        out += alphabet[bytes.charCodeAt(i % bytes.length) % alphabet.length];
-      }
-      return `${out.slice(0, 4)}-${out.slice(4, 8)}`;
+      return (0, crypto_1.generateRecoveryCodeUniform)();
     }
     async function seedDefaultWorkTypes(tx, orgId, userId) {
       const defaults = [
@@ -942,7 +1134,7 @@ var require_routes = __commonJS({
         const body = req.body;
         const email = body.email ? body.email.toLowerCase() : null;
         const phoneE164 = body.phone ? (0, phone_1.normalizeIndianPhone)(body.phone) : null;
-        const passwordHash = (0, crypto_1.hashPassword)(body.password);
+        const passwordHash = await (0, crypto_1.hashPasswordAsync)(body.password);
         const db = (0, client_1.getDb)();
         const result = await db.transaction(async (tx) => {
           if (email) {
@@ -1005,16 +1197,17 @@ var require_routes = __commonJS({
              from users where phone_e164 = $1 and deleted_at is null`, [isEmail ? lookupEmail : lookupPhone]);
           const user = userRes.rows[0];
           if (!user) {
+            await (0, crypto_1.dummyPasswordVerify)(body.password);
             throw errors_1.AppError.unauthorized("INVALID_CREDENTIALS", "Invalid email/mobile or password.");
           }
           if (user.locked_until && new Date(user.locked_until).getTime() > Date.now()) {
             const minsLeft = Math.max(1, Math.ceil((new Date(user.locked_until).getTime() - Date.now()) / 6e4));
             throw errors_1.AppError.tooManyRequests("ACCOUNT_LOCKED", `Too many wrong attempts. Account locked for ${minsLeft} more minute(s).`);
           }
-          if (!(0, crypto_1.verifyPassword)(body.password, user.password_hash)) {
+          if (!await (0, crypto_1.verifyPasswordAsync)(body.password, user.password_hash)) {
             const fails = (user.failed_login_count ?? 0) + 1;
-            const lockUntil = fails >= 5 ? new Date(Date.now() + 15 * 6e4).toISOString() : null;
-            await tx.query(`update users set failed_login_count = $1, locked_until = $2, updated_at = now() where id = $3`, [fails >= 5 ? 0 : fails, lockUntil, user.id]);
+            const lockUntil = fails >= 5 ? new Date(Date.now() + lockoutMinutesForFailures(fails) * 6e4).toISOString() : null;
+            await tx.query(`update users set failed_login_count = $1, locked_until = $2, updated_at = now() where id = $3`, [fails, lockUntil, user.id]);
             throw errors_1.AppError.unauthorized("INVALID_CREDENTIALS", "Invalid email/mobile or password.");
           }
           await tx.query(`update users set failed_login_count = 0, locked_until = null, last_login_at = now(), updated_at = now()
@@ -1055,21 +1248,26 @@ var require_routes = __commonJS({
     });
     router.post("/auth/google", authRateLimit, (0, validate_1.validateBody)(googleSchema), async (req, res, next) => {
       try {
+        if (!env_1.env.googleClientId) {
+          throw new errors_1.AppError(503, "GOOGLE_AUTH_DISABLED", "Google Sign-In is not configured on this server.");
+        }
         const body = req.body;
-        const verifyResp = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(body.id_token)}`);
+        const verifyResp = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(body.id_token)}`, { signal: AbortSignal.timeout(1e4) });
         if (!verifyResp.ok) {
           throw errors_1.AppError.unauthorized("INVALID_GOOGLE_TOKEN", "Google sign-in token could not be verified.");
         }
         const claims = await verifyResp.json();
-        if (!claims.sub || !claims.email || claims.email_verified !== "true") {
-          throw errors_1.AppError.unauthorized("INVALID_GOOGLE_TOKEN", "Google account email must be verified.");
+        const validIss = claims.iss === "accounts.google.com" || claims.iss === "https://accounts.google.com";
+        const expSec = Number(claims.exp ?? 0);
+        if (!claims.sub || !claims.email || claims.email_verified !== "true" || !validIss || !Number.isFinite(expSec) || expSec * 1e3 < Date.now()) {
+          throw errors_1.AppError.unauthorized("INVALID_GOOGLE_TOKEN", "Google account token is invalid or expired.");
         }
-        if (env_1.env.googleClientId && claims.aud !== env_1.env.googleClientId) {
+        if (claims.aud !== env_1.env.googleClientId) {
           throw errors_1.AppError.unauthorized("INVALID_GOOGLE_AUD", "Google token audience mismatch.");
         }
         const db = (0, client_1.getDb)();
         const result = await db.transaction(async (tx) => {
-          let userRes = await tx.query(`select id, name, email, preferred_language from users
+          const userRes = await tx.query(`select id, name, email, google_sub, password_hash, preferred_language from users
          where (google_sub = $1 or lower(email) = $2) and deleted_at is null
          limit 1`, [claims.sub, claims.email.toLowerCase()]);
           let userId;
@@ -1090,10 +1288,16 @@ var require_routes = __commonJS({
            values ($1, $2, $3, 'owner', 'active')`, [(0, crypto_1.newId)(), orgId, userId]);
             await seedDefaultWorkTypes(tx, orgId, userId);
           } else {
-            userId = userRes.rows[0].id;
-            userName = userRes.rows[0].name;
-            await tx.query(`update users set google_sub = coalesce(google_sub, $1), last_login_at = now(), updated_at = now()
-           where id = $2`, [claims.sub, userId]);
+            const existingUser = userRes.rows[0];
+            if (!existingUser.google_sub && existingUser.password_hash) {
+              throw errors_1.AppError.conflict("ACCOUNT_EXISTS_WITH_PASSWORD", "This email is already registered with a password. Please sign in using your password.");
+            }
+            if (existingUser.google_sub && existingUser.google_sub !== claims.sub) {
+              throw errors_1.AppError.unauthorized("INVALID_GOOGLE_TOKEN", "Google account mismatch.");
+            }
+            userId = existingUser.id;
+            userName = existingUser.name;
+            await tx.query(`update users set last_login_at = now(), updated_at = now() where id = $1`, [userId]);
             const memRes = await tx.query(`select m.org_id, o.name as org_name, m.role
            from memberships m join organizations o on o.id = m.org_id
            where m.user_id = $1 and m.status = 'active' and m.deleted_at is null and o.deleted_at is null
@@ -1157,8 +1361,9 @@ var require_routes = __commonJS({
             }
           }
           const userId = (0, crypto_1.newId)();
+          const pwHash = await (0, crypto_1.hashPasswordAsync)(body.password);
           await tx.query(`insert into users (id, name, email, phone_e164, password_hash, last_login_at)
-         values ($1, $2, $3, $4, $5, now())`, [userId, body.name, email, phoneE164, (0, crypto_1.hashPassword)(body.password)]);
+         values ($1, $2, $3, $4, $5, now())`, [userId, body.name, email, phoneE164, pwHash]);
           await tx.query(`insert into memberships (id, org_id, user_id, role, status)
          values ($1, $2, $3, $4, 'active')`, [(0, crypto_1.newId)(), invite.org_id, userId, invite.role]);
           const siteIds = Array.isArray(invite.site_ids) ? invite.site_ids : [];
@@ -1187,7 +1392,7 @@ var require_routes = __commonJS({
         next(err);
       }
     });
-    router.post("/auth/refresh", (0, validate_1.validateBody)(refreshSchema), async (req, res, next) => {
+    router.post("/auth/refresh", authRateLimit, (0, validate_1.validateBody)(refreshSchema), async (req, res, next) => {
       try {
         const { refresh_token } = req.body;
         const tokenHash = (0, crypto_1.sha256)(refresh_token);
@@ -1285,39 +1490,84 @@ var require_routes = __commonJS({
         next(err);
       }
     });
-    router.put("/me/pin", auth_1.requireAuth, (0, validate_1.validateBody)(appPinSchema), async (req, res, next) => {
+    router.put("/me/pin", auth_1.requireAuth, pinRateLimit, (0, validate_1.validateBody)(setAppPinSchema), async (req, res, next) => {
       try {
-        const { pin } = req.body;
-        const pinHash = (0, crypto_1.hashPassword)(pin);
+        const { pin, current_password, current_pin } = req.body;
         const db = (0, client_1.getDb)();
-        await db.query(`update users set app_pin_hash = $1, updated_at = now() where id = $2 and deleted_at is null`, [pinHash, req.auth.userId]);
+        const uRes = await db.query(`select password_hash, app_pin_hash from users where id = $1 and deleted_at is null`, [req.auth.userId]);
+        const u = uRes.rows[0];
+        if (!u)
+          throw errors_1.AppError.unauthorized("USER_NOT_FOUND", "User not found.");
+        let verified = false;
+        if (current_password && u.password_hash) {
+          verified = await (0, crypto_1.verifyPasswordAsync)(current_password, u.password_hash);
+        } else if (current_pin && u.app_pin_hash) {
+          verified = await (0, crypto_1.verifyPasswordAsync)(current_pin, u.app_pin_hash);
+        } else if (!u.password_hash && !u.app_pin_hash) {
+          verified = true;
+        }
+        if (!verified) {
+          throw errors_1.AppError.unauthorized("REAUTH_REQUIRED", "Please confirm your current password (or current m-PIN) to update m-PIN.");
+        }
+        const pinHash = await (0, crypto_1.hashPasswordAsync)(pin);
+        await db.query(`update users set app_pin_hash = $1, failed_pin_count = 0, pin_locked_until = null, updated_at = now()
+       where id = $2 and deleted_at is null`, [pinHash, req.auth.userId]);
         res.json({ ok: true, has_app_pin: true });
       } catch (err) {
         next(err);
       }
     });
-    router.post("/me/pin/verify", auth_1.requireAuth, authRateLimit, (0, validate_1.validateBody)(appPinSchema), async (req, res, next) => {
+    router.post("/me/pin/verify", auth_1.requireAuth, pinRateLimit, (0, validate_1.validateBody)(appPinSchema), async (req, res, next) => {
       try {
         const { pin } = req.body;
         const db = (0, client_1.getDb)();
-        const userRes = await db.query(`select app_pin_hash from users where id = $1 and deleted_at is null`, [req.auth.userId]);
-        const hash = userRes.rows[0]?.app_pin_hash;
-        if (!hash) {
+        const userRes = await db.query(`select app_pin_hash, failed_pin_count, pin_locked_until from users where id = $1 and deleted_at is null`, [req.auth.userId]);
+        const user = userRes.rows[0];
+        if (!user?.app_pin_hash) {
           res.json({ ok: true, has_app_pin: false });
           return;
         }
-        if (!(0, crypto_1.verifyPassword)(pin, hash)) {
+        if (user.pin_locked_until && new Date(user.pin_locked_until).getTime() > Date.now()) {
+          const minsLeft = Math.max(1, Math.ceil((new Date(user.pin_locked_until).getTime() - Date.now()) / 6e4));
+          throw errors_1.AppError.tooManyRequests("PIN_LOCKED", `Too many wrong m-PIN attempts. Locked for ${minsLeft} more minute(s).`);
+        }
+        if (!await (0, crypto_1.verifyPasswordAsync)(pin, user.app_pin_hash)) {
+          const fails = Number(user.failed_pin_count ?? 0) + 1;
+          const lockUntil = fails >= 5 ? new Date(Date.now() + lockoutMinutesForFailures(fails) * 6e4).toISOString() : null;
+          await db.query(`update users set failed_pin_count = $1, pin_locked_until = $2, updated_at = now() where id = $3`, [fails, lockUntil, req.auth.userId]);
+          if (fails >= 10) {
+            await db.query(`update refresh_tokens set revoked_at = now() where user_id = $1 and revoked_at is null`, [req.auth.userId]);
+          }
           throw errors_1.AppError.unauthorized("INVALID_PIN", "Wrong m-PIN");
         }
+        await db.query(`update users set failed_pin_count = 0, pin_locked_until = null where id = $1`, [req.auth.userId]);
         res.json({ ok: true, has_app_pin: true });
       } catch (err) {
         next(err);
       }
     });
-    router.delete("/me/pin", auth_1.requireAuth, async (req, res, next) => {
+    router.delete("/me/pin", auth_1.requireAuth, pinRateLimit, async (req, res, next) => {
       try {
+        const parsed = deleteAppPinSchema.safeParse(req.body);
+        const body = parsed.success ? parsed.data : void 0;
         const db = (0, client_1.getDb)();
-        await db.query(`update users set app_pin_hash = null, updated_at = now() where id = $1 and deleted_at is null`, [req.auth.userId]);
+        const uRes = await db.query(`select password_hash, app_pin_hash from users where id = $1 and deleted_at is null`, [req.auth.userId]);
+        const u = uRes.rows[0];
+        if (!u)
+          throw errors_1.AppError.unauthorized("USER_NOT_FOUND", "User not found.");
+        if (u.app_pin_hash) {
+          let verified = false;
+          if (body?.current_password && u.password_hash) {
+            verified = await (0, crypto_1.verifyPasswordAsync)(body.current_password, u.password_hash);
+          } else if (body?.current_pin) {
+            verified = await (0, crypto_1.verifyPasswordAsync)(body.current_pin, u.app_pin_hash);
+          }
+          if (!verified) {
+            throw errors_1.AppError.unauthorized("REAUTH_REQUIRED", "Please confirm your current password or m-PIN to disable m-PIN.");
+          }
+        }
+        await db.query(`update users set app_pin_hash = null, failed_pin_count = 0, pin_locked_until = null, updated_at = now()
+       where id = $1 and deleted_at is null`, [req.auth.userId]);
         res.json({ ok: true, has_app_pin: false });
       } catch (err) {
         next(err);
@@ -1355,10 +1605,19 @@ var require_routes = __commonJS({
         next(err);
       }
     });
-    router.post("/auth/recovery-codes/generate", auth_1.requireAuth, async (req, res, next) => {
+    router.post("/auth/recovery-codes/generate", auth_1.requireAuth, authRateLimit, async (req, res, next) => {
       try {
+        const parsed = recoveryGenSchema.safeParse(req.body);
+        const currentPassword = parsed.success ? parsed.data?.current_password : void 0;
         const db = (0, client_1.getDb)();
         await ensureRecoveryTables(db);
+        const uRes = await db.query(`select password_hash from users where id = $1 and deleted_at is null`, [req.auth.userId]);
+        const pwHash = uRes.rows[0]?.password_hash;
+        if (pwHash) {
+          if (!currentPassword || !await (0, crypto_1.verifyPasswordAsync)(currentPassword, pwHash)) {
+            throw errors_1.AppError.unauthorized("REAUTH_REQUIRED", "Please confirm your current password to generate new recovery codes.");
+          }
+        }
         const codes = [];
         for (let i = 0; i < 10; i++) {
           codes.push(generateRecoveryCode());
@@ -1366,7 +1625,8 @@ var require_routes = __commonJS({
         await db.transaction(async (tx) => {
           await tx.query(`delete from recovery_codes where user_id = $1`, [req.auth.userId]);
           for (const code of codes) {
-            await tx.query(`insert into recovery_codes (id, user_id, code_hash) values ($1, $2, $3)`, [(0, crypto_1.newId)(), req.auth.userId, (0, crypto_1.hashPassword)(code.replace(/-/g, "").toUpperCase())]);
+            const norm = code.replace(/-/g, "").toUpperCase();
+            await tx.query(`insert into recovery_codes (id, user_id, code_hash, code_lookup) values ($1, $2, $3, $4)`, [(0, crypto_1.newId)(), req.auth.userId, await (0, crypto_1.hashPasswordAsync)(norm), (0, crypto_1.sha256)(norm)]);
           }
         });
         res.status(201).json({ codes, count: codes.length });
@@ -1378,6 +1638,7 @@ var require_routes = __commonJS({
       try {
         const b = req.body;
         const normalizedCode = b.code.replace(/-/g, "").toUpperCase();
+        const lookupHash = (0, crypto_1.sha256)(normalizedCode);
         const isEmail = b.identifier.includes("@");
         const lookup = isEmail ? b.identifier.toLowerCase() : (0, phone_1.normalizeIndianPhone)(b.identifier);
         const db = (0, client_1.getDb)();
@@ -1385,23 +1646,29 @@ var require_routes = __commonJS({
         const userRes = await db.query(isEmail ? `select id, failed_login_count, locked_until from users where lower(email) = $1 and deleted_at is null` : `select id, failed_login_count, locked_until from users where phone_e164 = $1 and deleted_at is null`, [lookup]);
         const user = userRes.rows[0];
         if (!user) {
-          throw errors_1.AppError.unauthorized("INVALID_RECOVERY_CODE", "Account or recovery code is invalid.");
+          await (0, crypto_1.dummyPasswordVerify)(normalizedCode);
+          throw errors_1.AppError.unauthorized("INVALID_RECOVERY_CODE", "Invalid or already used recovery code.");
         }
         if (user.locked_until && new Date(user.locked_until).getTime() > Date.now()) {
-          throw errors_1.AppError.tooManyRequests("ACCOUNT_LOCKED", "Too many wrong attempts. Try again after 15 minutes.");
+          await (0, crypto_1.dummyPasswordVerify)(normalizedCode);
+          throw errors_1.AppError.unauthorized("INVALID_RECOVERY_CODE", "Invalid or already used recovery code.");
         }
-        const rcRes = await db.query(`select id, code_hash from recovery_codes where user_id = $1 and used_at is null`, [user.id]);
+        const rcRes = await db.query(`select id, code_hash from recovery_codes
+       where user_id = $1 and used_at is null and (code_lookup = $2 or code_lookup is null)
+       limit 2`, [user.id, lookupHash]);
         let matched = null;
         for (const row of rcRes.rows) {
-          if ((0, crypto_1.verifyPassword)(normalizedCode, row.code_hash)) {
+          if (await (0, crypto_1.verifyPasswordAsync)(normalizedCode, row.code_hash)) {
             matched = { table: "recovery_codes", id: row.id };
             break;
           }
         }
         if (!matched) {
-          const prRes = await db.query(`select id, code_hash from password_resets where user_id = $1 and used_at is null and expires_at > now()`, [user.id]);
+          const prRes = await db.query(`select id, code_hash from password_resets
+         where user_id = $1 and used_at is null and expires_at > now() and (code_lookup = $2 or code_lookup is null)
+         limit 2`, [user.id, lookupHash]);
           for (const row of prRes.rows) {
-            if ((0, crypto_1.verifyPassword)(normalizedCode, row.code_hash)) {
+            if (await (0, crypto_1.verifyPasswordAsync)(normalizedCode, row.code_hash)) {
               matched = { table: "password_resets", id: row.id };
               break;
             }
@@ -1409,11 +1676,11 @@ var require_routes = __commonJS({
         }
         if (!matched) {
           const fails = Number(user.failed_login_count ?? 0) + 1;
-          const lock = fails >= 5 ? new Date(Date.now() + 15 * 60 * 1e3).toISOString() : null;
-          await db.query(`update users set failed_login_count = $1, locked_until = $2 where id = $3`, [fails >= 5 ? 0 : fails, lock, user.id]);
+          const lock = fails >= 5 ? new Date(Date.now() + lockoutMinutesForFailures(fails) * 6e4).toISOString() : null;
+          await db.query(`update users set failed_login_count = $1, locked_until = $2 where id = $3`, [fails, lock, user.id]);
           throw errors_1.AppError.unauthorized("INVALID_RECOVERY_CODE", "Invalid or already used recovery code.");
         }
-        const newHash = (0, crypto_1.hashPassword)(b.new_password);
+        const newHash = await (0, crypto_1.hashPasswordAsync)(b.new_password);
         await db.transaction(async (tx) => {
           await tx.query(`update ${matched.table} set used_at = now() where id = $1`, [matched.id]);
           await tx.query(`update users set password_hash = $1, failed_login_count = 0, locked_until = null, updated_at = now() where id = $2`, [newHash, user.id]);
@@ -1424,18 +1691,19 @@ var require_routes = __commonJS({
         next(err);
       }
     });
-    router.post("/auth/change-password", auth_1.requireAuth, (0, validate_1.validateBody)(changePasswordSchema), async (req, res, next) => {
+    router.post("/auth/change-password", auth_1.requireAuth, authRateLimit, (0, validate_1.validateBody)(changePasswordSchema), async (req, res, next) => {
       try {
         const b = req.body;
         const db = (0, client_1.getDb)();
         const uRes = await db.query(`select password_hash from users where id = $1 and deleted_at is null`, [req.auth.userId]);
         const curHash = uRes.rows[0]?.password_hash;
-        if (!curHash || !(0, crypto_1.verifyPassword)(b.current_password, curHash)) {
+        if (!curHash || !await (0, crypto_1.verifyPasswordAsync)(b.current_password, curHash)) {
           throw errors_1.AppError.unauthorized("WRONG_PASSWORD", "Current password is incorrect.");
         }
+        const newHash = await (0, crypto_1.hashPasswordAsync)(b.new_password);
         await db.transaction(async (tx) => {
           await tx.query(`update users set password_hash = $1, updated_at = now() where id = $2`, [
-            (0, crypto_1.hashPassword)(b.new_password),
+            newHash,
             req.auth.userId
           ]);
           if (req.auth.deviceId) {
@@ -1494,6 +1762,8 @@ var require_context = __commonJS({
     exports2.getWorkerDayRateOnDate = getWorkerDayRateOnDate;
     exports2.findClosedSettlementForDate = findClosedSettlementForDate;
     exports2.isUserAssignedToSite = isUserAssignedToSite;
+    exports2.isUserAssignedToWorker = isUserAssignedToWorker;
+    exports2.acquireTxLock = acquireTxLock;
     exports2.getOrgSettings = getOrgSettings;
     var client_1 = require_client();
     var crypto_1 = require_crypto();
@@ -1573,6 +1843,17 @@ var require_context = __commonJS({
      where org_id = $1 and site_id = $2 and user_id = $3 and deleted_at is null
      limit 1`, [orgId, siteId, userId]);
       return res.rows.length > 0;
+    }
+    async function isUserAssignedToWorker(tx, orgId, userId, workerId) {
+      const res = await tx.query(`select 1 from worker_sites ws
+     join site_members sm on sm.site_id = ws.site_id and sm.org_id = ws.org_id
+     where ws.org_id = $1 and ws.worker_id = $2 and sm.user_id = $3
+       and ws.deleted_at is null and sm.deleted_at is null
+     limit 1`, [orgId, workerId, userId]);
+      return res.rows.length > 0;
+    }
+    async function acquireTxLock(tx, key) {
+      await tx.query(`select pg_advisory_xact_lock(hashtext($1))`, [key]);
     }
     async function getOrgSettings(tx, orgId) {
       const res = await tx.query(`select id, name, ot_multiplier, monthly_divisor, munshi_backdate_days,
@@ -1743,6 +2024,7 @@ var require_routes2 = __commonJS({
     });
     router.get("/org/members", async (req, res, next) => {
       try {
+        const isAdmin = req.auth.permissions.canManageUsersAndSites;
         const data = await (0, context_1.withOrgTransaction)(req.auth.orgId, async (tx) => {
           const members = await tx.query(`select m.id, m.user_id, u.name, u.email, u.phone_e164, m.role,
                 m.can_view_rates, m.status, m.created_at
@@ -1750,11 +2032,24 @@ var require_routes2 = __commonJS({
          join users u on u.id = m.user_id
          where m.org_id = $1 and m.deleted_at is null
          order by m.created_at asc`, [req.auth.orgId]);
-          const invites = await tx.query(`select id, code, role, invited_name, invited_phone_e164, site_ids, expires_at, created_at
-         from invitations
-         where org_id = $1 and accepted_at is null and revoked_at is null and expires_at > now()
-         order by created_at desc`, [req.auth.orgId]);
-          return { members: members.rows, pending_invites: invites.rows };
+          const invites = isAdmin ? await tx.query(`select id, code, role, invited_name, invited_phone_e164, site_ids, expires_at, created_at
+             from invitations
+             where org_id = $1 and accepted_at is null and revoked_at is null and expires_at > now()
+             order by created_at desc`, [req.auth.orgId]) : { rows: [] };
+          return {
+            members: isAdmin ? members.rows : members.rows.map((m) => ({
+              id: m.id,
+              user_id: m.user_id,
+              name: m.name,
+              email: m.user_id === req.auth.userId ? m.email : null,
+              phone_e164: m.user_id === req.auth.userId ? m.phone_e164 : null,
+              role: m.role,
+              can_view_rates: null,
+              status: m.status,
+              created_at: m.created_at
+            })),
+            pending_invites: invites.rows
+          };
         });
         res.json(data);
       } catch (err) {
@@ -1814,10 +2109,19 @@ App khol kar "Invite Code" chunein aur apna password set karein.`;
         const body = req.body;
         const memberId = String(req.params.id);
         const updated = await (0, context_1.withOrgTransaction)(req.auth.orgId, async (tx) => {
-          const cur = await tx.query(`select id, user_id, role from memberships
+          const cur = await tx.query(`select id, user_id, role, can_view_rates, status from memberships
            where id = $1 and org_id = $2 and deleted_at is null`, [memberId, req.auth.orgId]);
-          if (!cur.rows[0])
+          const existing = cur.rows[0];
+          if (!existing)
             throw errors_1.AppError.notFound("MEMBER_NOT_FOUND", "Team member not found");
+          const demotingOwner = existing.role === "owner" && (body.role && body.role !== "owner" || body.status === "disabled");
+          if (demotingOwner) {
+            const owners = await tx.query(`select count(*)::int as c from memberships
+             where org_id = $1 and role = 'owner' and status = 'active' and deleted_at is null`, [req.auth.orgId]);
+            if (Number(owners.rows[0]?.c ?? 0) <= 1) {
+              throw errors_1.AppError.badRequest("LAST_OWNER", "Cannot disable or demote the last active owner of this organization.");
+            }
+          }
           const r = await tx.query(`update memberships
            set role = coalesce($1, role),
                can_view_rates = case when $2::boolean is not null then $2::boolean else can_view_rates end,
@@ -1831,7 +2135,21 @@ App khol kar "Invite Code" chunein aur apna password set karein.`;
             memberId,
             req.auth.orgId
           ]);
-          return r.rows[0];
+          const nextRow = r.rows[0];
+          if (body.status === "disabled" || body.role && body.role !== existing.role) {
+            await tx.query(`update refresh_tokens set revoked_at = now()
+             where user_id = $1 and org_id = $2 and revoked_at is null`, [existing.user_id, req.auth.orgId]);
+          }
+          await (0, context_1.recordAuditLog)(tx, {
+            orgId: req.auth.orgId,
+            actorUserId: req.auth.userId,
+            entity: "membership",
+            entityId: memberId,
+            action: "update",
+            oldValue: existing,
+            newValue: nextRow
+          });
+          return nextRow;
         });
         res.json({ member: updated });
       } catch (err) {
@@ -1972,9 +2290,14 @@ var require_routes3 = __commonJS({
         next(err);
       }
     });
-    router.get("/sites/:id", async (req, res, next) => {
+    router.get("/sites/:id", (0, validate_1.validateUuidParam)("id"), async (req, res, next) => {
       try {
         const data = await (0, context_1.withOrgTransaction)(req.auth.orgId, async (tx) => {
+          if (req.auth.role === "munshi") {
+            const assigned = await (0, context_1.isUserAssignedToSite)(tx, req.auth.orgId, req.auth.userId, String(req.params.id));
+            if (!assigned)
+              throw errors_1.AppError.forbidden("SITE_NOT_ASSIGNED", "You are not assigned to this site.");
+          }
           const siteRes = await tx.query(`select * from sites where id = $1 and org_id = $2 and deleted_at is null`, [req.params.id, req.auth.orgId]);
           if (!siteRes.rows[0])
             throw errors_1.AppError.notFound("SITE_NOT_FOUND", "Site not found");
@@ -2075,9 +2398,9 @@ var require_routes3 = __commonJS({
         next(err);
       }
     });
-    router.put("/sites/:id/members", (0, auth_1.requirePermission)("canManageUsersAndSites"), (0, validate_1.validateBody)(assignIdsSchema), async (req, res, next) => {
+    router.put("/sites/:id/members", (0, validate_1.validateUuidParam)("id"), (0, auth_1.requirePermission)("canManageUsersAndSites"), (0, validate_1.validateBody)(assignIdsSchema), async (req, res, next) => {
       try {
-        const userIds = req.body.user_ids ?? [];
+        const userIds = Array.from(new Set(req.body.user_ids ?? []));
         await (0, context_1.withOrgTransaction)(req.auth.orgId, async (tx) => {
           const s = await tx.query(`select 1 from sites where id = $1 and org_id = $2 and deleted_at is null`, [
             req.params.id,
@@ -2085,6 +2408,12 @@ var require_routes3 = __commonJS({
           ]);
           if (!s.rows[0])
             throw errors_1.AppError.notFound("SITE_NOT_FOUND", "Site not found");
+          if (userIds.length > 0) {
+            const valid = await tx.query(`select user_id from memberships where org_id = $1 and user_id = any($2::uuid[]) and deleted_at is null`, [req.auth.orgId, userIds]);
+            if (valid.rows.length !== userIds.length) {
+              throw errors_1.AppError.badRequest("INVALID_MEMBER_ID", "One or more users do not belong to this organization.");
+            }
+          }
           await tx.query(`update site_members set deleted_at = now() where site_id = $1 and org_id = $2 and deleted_at is null`, [req.params.id, req.auth.orgId]);
           for (const uid of userIds) {
             await tx.query(`insert into site_members (id, org_id, site_id, user_id) values ($1, $2, $3, $4)`, [(0, crypto_1.newId)(), req.auth.orgId, req.params.id, uid]);
@@ -2095,9 +2424,9 @@ var require_routes3 = __commonJS({
         next(err);
       }
     });
-    router.put("/sites/:id/workers", (0, auth_1.requirePermission)("canManageUsersAndSites"), (0, validate_1.validateBody)(assignIdsSchema), async (req, res, next) => {
+    router.put("/sites/:id/workers", (0, validate_1.validateUuidParam)("id"), (0, auth_1.requirePermission)("canManageUsersAndSites"), (0, validate_1.validateBody)(assignIdsSchema), async (req, res, next) => {
       try {
-        const workerIds = req.body.worker_ids ?? [];
+        const workerIds = Array.from(new Set(req.body.worker_ids ?? []));
         await (0, context_1.withOrgTransaction)(req.auth.orgId, async (tx) => {
           const s = await tx.query(`select 1 from sites where id = $1 and org_id = $2 and deleted_at is null`, [
             req.params.id,
@@ -2105,6 +2434,12 @@ var require_routes3 = __commonJS({
           ]);
           if (!s.rows[0])
             throw errors_1.AppError.notFound("SITE_NOT_FOUND", "Site not found");
+          if (workerIds.length > 0) {
+            const valid = await tx.query(`select id from workers where org_id = $1 and id = any($2::uuid[]) and deleted_at is null`, [req.auth.orgId, workerIds]);
+            if (valid.rows.length !== workerIds.length) {
+              throw errors_1.AppError.badRequest("INVALID_WORKER_ID", "One or more workers do not belong to this organization.");
+            }
+          }
           await tx.query(`update worker_sites set deleted_at = now() where site_id = $1 and org_id = $2 and deleted_at is null`, [req.params.id, req.auth.orgId]);
           for (const wid of workerIds) {
             await tx.query(`insert into worker_sites (id, org_id, worker_id, site_id) values ($1, $2, $3, $4)`, [(0, crypto_1.newId)(), req.auth.orgId, wid, req.params.id]);
@@ -2447,10 +2782,15 @@ var require_routes4 = __commonJS({
         next(err);
       }
     });
-    router.get("/workers/:id", async (req, res, next) => {
+    router.get("/workers/:id", (0, validate_1.validateUuidParam)("id"), async (req, res, next) => {
       try {
         const canSeeMoney = req.auth.permissions.canViewRatesAndBalances;
         const data = await (0, context_1.withOrgTransaction)(req.auth.orgId, async (tx) => {
+          if (req.auth.role === "munshi") {
+            const ok = await (0, context_1.isUserAssignedToWorker)(tx, req.auth.orgId, req.auth.userId, String(req.params.id));
+            if (!ok)
+              throw errors_1.AppError.forbidden("WORKER_NOT_ASSIGNED", "You are not assigned to this worker.");
+          }
           const r = await tx.query(`select w.id, w.name, w.phone_e164, w.category, w.gang_id, w.joined_on::text as joined_on,
                 w.left_on::text as left_on, w.photo_file_id, w.address, w.id_type, w.id_last4,
                 w.upi_id, w.ifsc, w.emergency_name, w.emergency_phone, w.notes, w.status, w.rev,
@@ -2464,10 +2804,15 @@ var require_routes4 = __commonJS({
           const sites = await tx.query(`select s.id, s.name from worker_sites ws
          join sites s on s.id = ws.site_id
          where ws.worker_id = $1 and ws.org_id = $2 and ws.deleted_at is null and s.deleted_at is null`, [req.params.id, req.auth.orgId]);
+          const wRow = r.rows[0];
           return {
             worker: {
-              ...r.rows[0],
-              balance_paise: canSeeMoney ? Number(r.rows[0].balance_paise ?? 0) : null
+              ...wRow,
+              balance_paise: canSeeMoney ? Number(wRow.balance_paise ?? 0) : null,
+              upi_id: canSeeMoney ? wRow.upi_id : null,
+              ifsc: canSeeMoney ? wRow.ifsc : null,
+              id_last4: canSeeMoney ? wRow.id_last4 : null,
+              id_type: canSeeMoney ? wRow.id_type : null
             },
             sites: sites.rows
           };
@@ -3223,6 +3568,7 @@ var require_routes5 = __commonJS({
           if (!settings)
             throw errors_1.AppError.notFound("ORG_NOT_FOUND", "Organization not found");
           enforceAttendanceDateRules(req.auth.role, b.work_date, settings.munshi_backdate_days);
+          await (0, context_1.acquireTxLock)(tx, `period:${req.auth.orgId}:${b.work_date}`);
           if (req.auth.role === "munshi") {
             const assigned = await (0, context_1.isUserAssignedToSite)(tx, req.auth.orgId, req.auth.userId, b.site_id);
             if (!assigned)
@@ -3397,7 +3743,7 @@ var require_routes5 = __commonJS({
         next(err);
       }
     });
-    router.put("/attendance/:id", (0, auth_1.requirePermission)("canMarkAttendance"), (0, validate_1.validateBody)(entrySchema.omit({ worker_id: true }).partial()), async (req, res, next) => {
+    router.put("/attendance/:id", (0, validate_1.validateUuidParam)("id"), (0, auth_1.requirePermission)("canMarkAttendance"), (0, validate_1.validateBody)(entrySchema.omit({ worker_id: true }).partial()), async (req, res, next) => {
       try {
         const b = req.body;
         const canSeeMoney = req.auth.permissions.canViewRatesAndBalances;
@@ -3406,9 +3752,15 @@ var require_routes5 = __commonJS({
           const cur = curRes.rows[0];
           if (!cur)
             throw errors_1.AppError.notFound("ATTENDANCE_NOT_FOUND", "Attendance row not found");
+          if (req.auth.role === "munshi") {
+            const assigned = await (0, context_1.isUserAssignedToSite)(tx, req.auth.orgId, req.auth.userId, cur.site_id);
+            if (!assigned)
+              throw errors_1.AppError.forbidden("SITE_NOT_ASSIGNED", "You are not assigned to this site.");
+          }
           const settings = await (0, context_1.getOrgSettings)(tx, req.auth.orgId);
           const workDate = (0, dates_1.toISODateString)(cur.work_date);
           enforceAttendanceDateRules(req.auth.role, workDate, settings?.munshi_backdate_days ?? 2);
+          await (0, context_1.acquireTxLock)(tx, `period:${req.auth.orgId}:${workDate}`);
           const lockedSettlement = await (0, context_1.findClosedSettlementForDate)(tx, req.auth.orgId, workDate);
           if (lockedSettlement || cur.state === "locked") {
             if (!req.auth.permissions.canEditLockedEntries) {
@@ -3419,6 +3771,14 @@ var require_routes5 = __commonJS({
             }
           }
           const units = b.units ?? Number(cur.units);
+          const otherUnitsRes = await tx.query(`select coalesce(sum(units), 0) as other_units
+           from attendance
+           where org_id = $1 and worker_id = $2 and work_date = $3::date
+             and site_id <> $4 and deleted_at is null`, [req.auth.orgId, cur.worker_id, workDate, cur.site_id]);
+          const otherUnits = Number(otherUnitsRes.rows[0]?.other_units ?? 0);
+          if (otherUnits + units > 3) {
+            throw errors_1.AppError.unprocessable("DAILY_UNIT_LIMIT_EXCEEDED", `Worker already has ${otherUnits} units at another site on ${workDate}. Combined units cannot exceed 3.`);
+          }
           const otHours = b.ot_hours ?? Number(cur.ot_hours);
           const mark = b.mark ?? (0, engine_1.inferMarkFromUnits)(units);
           const dayRatePaise = Number(cur.day_rate_paise);
@@ -3484,6 +3844,11 @@ var require_routes5 = __commonJS({
         const bounds = (0, dates_1.monthBounds)(monthStr);
         const canSeeMoney = req.auth.permissions.canViewRatesAndBalances;
         const data = await (0, context_1.withOrgTransaction)(req.auth.orgId, async (tx) => {
+          if (req.auth.role === "munshi") {
+            const assigned = await (0, context_1.isUserAssignedToWorker)(tx, req.auth.orgId, req.auth.userId, workerId);
+            if (!assigned)
+              throw errors_1.AppError.forbidden("WORKER_NOT_ASSIGNED", "You are not assigned to this worker.");
+          }
           const r = await tx.query(`select id, site_id, work_date::text as work_date, mark, units, ot_hours,
                 day_rate_paise, earned_paise, note, state
          from attendance
@@ -3538,10 +3903,16 @@ var require_routes5 = __commonJS({
       try {
         const b = req.body;
         const result = await (0, context_1.withOrgTransaction)(req.auth.orgId, async (tx) => {
+          if (req.auth.role === "munshi") {
+            const assigned = await (0, context_1.isUserAssignedToSite)(tx, req.auth.orgId, req.auth.userId, b.site_id);
+            if (!assigned)
+              throw errors_1.AppError.forbidden("SITE_NOT_ASSIGNED", "You are not assigned to this site.");
+          }
           const settings = await (0, context_1.getOrgSettings)(tx, req.auth.orgId);
           if (!settings)
             throw errors_1.AppError.notFound("ORG_NOT_FOUND", "Organization not found");
           enforceAttendanceDateRules(req.auth.role, b.to_date, settings.munshi_backdate_days);
+          await (0, context_1.acquireTxLock)(tx, `period:${req.auth.orgId}:${b.to_date}`);
           const locked = await (0, context_1.findClosedSettlementForDate)(tx, req.auth.orgId, b.to_date);
           if (locked)
             throw errors_1.AppError.conflict("PERIOD_LOCKED", "Target date is inside a closed settlement.");
@@ -3604,6 +3975,11 @@ var require_routes5 = __commonJS({
       try {
         const b = req.body;
         const result = await (0, context_1.withOrgTransaction)(req.auth.orgId, async (tx) => {
+          if (req.auth.role === "munshi") {
+            const assigned = await (0, context_1.isUserAssignedToSite)(tx, req.auth.orgId, req.auth.userId, b.site_id);
+            if (!assigned)
+              throw errors_1.AppError.forbidden("SITE_NOT_ASSIGNED", "You are not assigned to this site.");
+          }
           const r = await tx.query(`update attendance set state = 'submitted', rev = rev + 1, updated_by = $1, updated_at = now()
            where org_id = $2 and site_id = $3 and work_date = $4::date and state = 'open' and deleted_at is null
            returning id`, [req.auth.userId, req.auth.orgId, b.site_id, b.work_date]);
@@ -3618,6 +3994,11 @@ var require_routes5 = __commonJS({
       try {
         const b = req.body;
         const result = await (0, context_1.withOrgTransaction)(req.auth.orgId, async (tx) => {
+          if (req.auth.role === "munshi") {
+            const assigned = await (0, context_1.isUserAssignedToSite)(tx, req.auth.orgId, req.auth.userId, b.site_id);
+            if (!assigned)
+              throw errors_1.AppError.forbidden("SITE_NOT_ASSIGNED", "You are not assigned to this site.");
+          }
           const r = await tx.query(`update attendance set state = 'locked', rev = rev + 1, updated_by = $1, updated_at = now()
            where org_id = $2 and site_id = $3 and work_date = $4::date and deleted_at is null
            returning id`, [req.auth.userId, req.auth.orgId, b.site_id, b.work_date]);
@@ -3651,6 +4032,7 @@ var require_routes6 = __commonJS({
     var auth_1 = require_auth();
     var validate_1 = require_validate();
     var engine_1 = require_engine();
+    var dates_1 = require_dates();
     var crypto_1 = require_crypto();
     var errors_1 = require_errors();
     var router = (0, express_1.Router)();
@@ -3707,7 +4089,13 @@ var require_routes6 = __commonJS({
         const siteId = typeof req.query.site === "string" ? req.query.site.trim() : "";
         const fromDate = typeof req.query.from === "string" ? req.query.from.trim() : "";
         const toDate = typeof req.query.to === "string" ? req.query.to.trim() : "";
+        const canSeeMoney = req.auth.permissions.canViewRatesAndBalances;
         const logs = await (0, context_1.withOrgTransaction)(req.auth.orgId, async (tx) => {
+          if (req.auth.role === "munshi" && siteId) {
+            const assigned = await (0, context_1.isUserAssignedToSite)(tx, req.auth.orgId, req.auth.userId, siteId);
+            if (!assigned)
+              throw errors_1.AppError.forbidden("SITE_NOT_ASSIGNED", "You are not assigned to this site.");
+          }
           const params = [req.auth.orgId];
           const where = ["l.org_id = $1", "l.deleted_at is null"];
           if (workerId) {
@@ -3726,6 +4114,10 @@ var require_routes6 = __commonJS({
             params.push(toDate);
             where.push(`l.work_date <= $${params.length}::date`);
           }
+          if (req.auth.role === "munshi") {
+            params.push(req.auth.userId);
+            where.push(`exists (select 1 from site_members sm where sm.org_id = l.org_id and sm.site_id = l.site_id and sm.user_id = $${params.length} and sm.deleted_at is null)`);
+          }
           const r = await tx.query(`select l.id, l.worker_id, w.name as worker_name, l.site_id, l.work_date::text as work_date,
                 l.work_type_id, wt.name as work_type_name, wt.name_hi as work_type_name_hi,
                 l.quantity, l.unit, l.rate_paise, l.amount_paise, l.counts_for_pay, l.note, l.rev
@@ -3737,8 +4129,8 @@ var require_routes6 = __commonJS({
           return r.rows.map((x) => ({
             ...x,
             quantity: Number(x.quantity),
-            rate_paise: Number(x.rate_paise),
-            amount_paise: Number(x.amount_paise)
+            rate_paise: canSeeMoney ? Number(x.rate_paise) : null,
+            amount_paise: canSeeMoney ? Number(x.amount_paise) : null
           }));
         });
         res.json({ work_logs: logs });
@@ -3749,14 +4141,48 @@ var require_routes6 = __commonJS({
     router.post("/worklogs", (0, auth_1.requirePermission)("canMarkAttendance"), (0, validate_1.validateBody)(workLogSchema), async (req, res, next) => {
       try {
         const b = req.body;
+        const canSeeMoney = req.auth.permissions.canViewRatesAndBalances;
         const log = await (0, context_1.withOrgTransaction)(req.auth.orgId, async (tx) => {
+          if (!(0, dates_1.isValidISODate)(b.work_date)) {
+            throw errors_1.AppError.badRequest("INVALID_DATE", "work_date must be a valid YYYY-MM-DD date.");
+          }
+          const today = (0, dates_1.todayIST)();
+          if (b.work_date > today) {
+            throw errors_1.AppError.unprocessable("FUTURE_DATE_NOT_ALLOWED", "Cannot add work log for a future date.");
+          }
+          if (req.auth.role === "munshi") {
+            const settings = await (0, context_1.getOrgSettings)(tx, req.auth.orgId);
+            if ((0, dates_1.diffDays)(today, b.work_date) > (settings?.munshi_backdate_days ?? 2)) {
+              throw errors_1.AppError.forbidden("BACKDATE_LIMIT_EXCEEDED", "Backdate limit exceeded for work log.");
+            }
+            if (!b.site_id) {
+              throw errors_1.AppError.badRequest("MISSING_SITE", "site_id is required for munshi work logs.");
+            }
+            const assigned = await (0, context_1.isUserAssignedToSite)(tx, req.auth.orgId, req.auth.userId, b.site_id);
+            if (!assigned)
+              throw errors_1.AppError.forbidden("SITE_NOT_ASSIGNED", "You are not assigned to this site.");
+          }
+          const wCheck = await tx.query(`select 1 from workers where id = $1 and org_id = $2 and deleted_at is null`, [
+            b.worker_id,
+            req.auth.orgId
+          ]);
+          if (!wCheck.rows[0])
+            throw errors_1.AppError.notFound("WORKER_NOT_FOUND", "Worker not found.");
+          if (b.site_id) {
+            const sCheck = await tx.query(`select 1 from sites where id = $1 and org_id = $2 and deleted_at is null`, [
+              b.site_id,
+              req.auth.orgId
+            ]);
+            if (!sCheck.rows[0])
+              throw errors_1.AppError.notFound("SITE_NOT_FOUND", "Site not found.");
+          }
           const locked = await (0, context_1.findClosedSettlementForDate)(tx, req.auth.orgId, b.work_date);
           if (locked)
             throw errors_1.AppError.conflict("PERIOD_LOCKED", "Date is inside a closed settlement.");
           const wtRes = await tx.query(`select default_rate_paise from work_types where id = $1 and org_id = $2 and deleted_at is null`, [b.work_type_id, req.auth.orgId]);
           if (!wtRes.rows[0])
             throw errors_1.AppError.notFound("WORK_TYPE_NOT_FOUND", "Work type not found");
-          const ratePaise = b.rate_paise ?? Number(wtRes.rows[0].default_rate_paise);
+          const ratePaise = canSeeMoney ? b.rate_paise ?? Number(wtRes.rows[0].default_rate_paise) : Number(wtRes.rows[0].default_rate_paise);
           const amountPaise = b.counts_for_pay ? (0, engine_1.calculatePieceWorkEarnings)(b.quantity, ratePaise) : 0;
           const id = b.id ?? (0, crypto_1.newId)();
           const r = await tx.query(`insert into work_logs (
@@ -3798,8 +4224,8 @@ var require_routes6 = __commonJS({
           return {
             ...r.rows[0],
             quantity: Number(r.rows[0].quantity),
-            rate_paise: Number(r.rows[0].rate_paise),
-            amount_paise: Number(r.rows[0].amount_paise)
+            rate_paise: canSeeMoney ? Number(r.rows[0].rate_paise) : null,
+            amount_paise: canSeeMoney ? Number(r.rows[0].amount_paise) : null
           };
         });
         res.status(201).json({ work_log: log });
@@ -3807,16 +4233,27 @@ var require_routes6 = __commonJS({
         next(err);
       }
     });
-    router.patch("/worklogs/:id", (0, auth_1.requirePermission)("canMarkAttendance"), (0, validate_1.validateBody)(workLogSchema.partial()), async (req, res, next) => {
+    router.patch("/worklogs/:id", (0, validate_1.validateUuidParam)("id"), (0, auth_1.requirePermission)("canMarkAttendance"), (0, validate_1.validateBody)(workLogSchema.partial()), async (req, res, next) => {
       try {
         const b = req.body;
+        const canSeeMoney = req.auth.permissions.canViewRatesAndBalances;
         const log = await (0, context_1.withOrgTransaction)(req.auth.orgId, async (tx) => {
           const curRes = await tx.query(`select * from work_logs where id = $1 and org_id = $2 and deleted_at is null`, [req.params.id, req.auth.orgId]);
           const cur = curRes.rows[0];
           if (!cur)
             throw errors_1.AppError.notFound("WORK_LOG_NOT_FOUND", "Work log not found");
+          if (req.auth.role === "munshi") {
+            const ok = cur.site_id ? await (0, context_1.isUserAssignedToSite)(tx, req.auth.orgId, req.auth.userId, cur.site_id) : await (0, context_1.isUserAssignedToWorker)(tx, req.auth.orgId, req.auth.userId, cur.worker_id);
+            if (!ok)
+              throw errors_1.AppError.forbidden("SITE_NOT_ASSIGNED", "You are not assigned to this work log.");
+          }
+          const workDate = (0, dates_1.toISODateString)(cur.work_date);
+          const locked = await (0, context_1.findClosedSettlementForDate)(tx, req.auth.orgId, workDate);
+          if (locked) {
+            throw errors_1.AppError.conflict("PERIOD_LOCKED", "Cannot edit a work log inside a closed settlement.");
+          }
           const quantity = b.quantity ?? Number(cur.quantity);
-          const ratePaise = b.rate_paise ?? Number(cur.rate_paise);
+          const ratePaise = canSeeMoney ? b.rate_paise ?? Number(cur.rate_paise) : Number(cur.rate_paise);
           const countsForPay = b.counts_for_pay ?? Boolean(cur.counts_for_pay);
           const amountPaise = countsForPay ? (0, engine_1.calculatePieceWorkEarnings)(quantity, ratePaise) : 0;
           const r = await tx.query(`update work_logs
@@ -3838,8 +4275,8 @@ var require_routes6 = __commonJS({
           return {
             ...r.rows[0],
             quantity: Number(r.rows[0].quantity),
-            rate_paise: Number(r.rows[0].rate_paise),
-            amount_paise: Number(r.rows[0].amount_paise)
+            rate_paise: canSeeMoney ? Number(r.rows[0].rate_paise) : null,
+            amount_paise: canSeeMoney ? Number(r.rows[0].amount_paise) : null
           };
         });
         res.json({ work_log: log });
@@ -3949,9 +4386,18 @@ var require_routes7 = __commonJS({
       try {
         const b = req.body;
         const result = await (0, context_1.withOrgTransaction)(req.auth.orgId, async (tx) => {
+          if (b.txn_date > (0, dates_1.todayIST)()) {
+            throw errors_1.AppError.unprocessable("FUTURE_DATE_NOT_ALLOWED", "Cannot record a transaction for a future date.");
+          }
           const w = await tx.query(`select id from workers where id = $1 and org_id = $2 and deleted_at is null`, [b.worker_id, req.auth.orgId]);
           if (!w.rows[0])
             throw errors_1.AppError.notFound("WORKER_NOT_FOUND", "Worker not found");
+          if (b.site_id) {
+            const s = await tx.query(`select id from sites where id = $1 and org_id = $2 and deleted_at is null`, [b.site_id, req.auth.orgId]);
+            if (!s.rows[0])
+              throw errors_1.AppError.notFound("SITE_NOT_FOUND", "Site not found");
+          }
+          await (0, context_1.acquireTxLock)(tx, `period:${req.auth.orgId}:${b.txn_date}`);
           const locked = await (0, context_1.findClosedSettlementForDate)(tx, req.auth.orgId, b.txn_date);
           if (locked) {
             throw errors_1.AppError.conflict("PERIOD_LOCKED", "Transaction date falls inside a closed settlement.");
@@ -4340,8 +4786,7 @@ var require_routes8 = __commonJS({
     var crypto_1 = require_crypto();
     var errors_1 = require_errors();
     var router = (0, express_1.Router)();
-    router.use(auth_1.requireAuth);
-    router.use((0, auth_1.requirePermission)("canManageSettlements"));
+    router.use("/settlements", auth_1.requireAuth, (0, auth_1.requirePermission)("canManageSettlements"));
     var periodSchema = zod_1.z.object({
       period_start: zod_1.z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
       period_end: zod_1.z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -4529,6 +4974,7 @@ var require_routes8 = __commonJS({
           if (settlement.status === "closed") {
             throw errors_1.AppError.conflict("ALREADY_CLOSED", "Settlement period is already closed.");
           }
+          await (0, context_1.acquireTxLock)(tx, `settlement:${req.auth.orgId}`);
           let autoPaymentsCreated = 0;
           if (b.mark_all_paid) {
             const linesRes = await tx.query(`select id, worker_id, payable_paise from settlement_lines where settlement_id = $1 and org_id = $2`, [settlement.id, req.auth.orgId]);
@@ -4605,6 +5051,13 @@ var require_routes8 = __commonJS({
           }
           const created = [];
           for (const p of b.payments) {
+            const wCheck = await tx.query(`select 1 from workers where id = $1 and org_id = $2 and deleted_at is null`, [
+              p.worker_id,
+              req.auth.orgId
+            ]);
+            if (!wCheck.rows[0]) {
+              throw errors_1.AppError.notFound("WORKER_NOT_FOUND", "Worker does not belong to this organization.");
+            }
             const txnId = (0, crypto_1.newId)();
             const txnDate = p.txn_date ?? settlement.period_end;
             const ins = await tx.query(`insert into transactions (
@@ -5254,6 +5707,7 @@ var require_routes9 = __commonJS({
     var context_1 = require_context();
     var auth_1 = require_auth();
     var validate_1 = require_validate();
+    var rateLimit_1 = require_rateLimit();
     var engine_1 = require_engine();
     var statementPdf_1 = require_statementPdf();
     var dates_1 = require_dates();
@@ -5261,6 +5715,12 @@ var require_routes9 = __commonJS({
     var errors_1 = require_errors();
     var router = (0, express_1.Router)();
     router.use(auth_1.requireAuth);
+    var whatsappRateLimit = (0, rateLimit_1.dbRateLimitMiddleware)({
+      name: "wa_send",
+      maxRequests: 10,
+      windowMs: 60 * 6e4,
+      keyFn: (req) => `${req.auth?.orgId ?? "anon"}:${String(req.body?.worker_id ?? req.ip ?? "x")}`
+    });
     var workerStmtSchema = zod_1.z.object({
       worker_id: zod_1.z.string().uuid(),
       period_start: zod_1.z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -5404,13 +5864,18 @@ var require_routes9 = __commonJS({
         return { payload, whatsappMessage };
       });
     }
-    router.get("/sites/:id/overview", async (req, res, next) => {
+    router.get("/sites/:id/overview", (0, validate_1.validateUuidParam)("id"), async (req, res, next) => {
       try {
-        const siteId = req.params.id;
+        const siteId = String(req.params.id);
         const dateStr = typeof req.query.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date) ? req.query.date : (0, dates_1.todayIST)();
         const monthStart = `${dateStr.slice(0, 7)}-01`;
         const canSeeMoney = req.auth.permissions.canViewRatesAndBalances;
         const overview = await (0, context_1.withOrgTransaction)(req.auth.orgId, async (tx) => {
+          if (req.auth.role === "munshi") {
+            const assigned = await (0, context_1.isUserAssignedToSite)(tx, req.auth.orgId, req.auth.userId, siteId);
+            if (!assigned)
+              throw errors_1.AppError.forbidden("SITE_NOT_ASSIGNED", "You are not assigned to this site.");
+          }
           const siteCheck = await tx.query(`select id, name from sites where id = $1 and org_id = $2 and deleted_at is null`, [siteId, req.auth.orgId]);
           if (!siteCheck.rows[0])
             throw errors_1.AppError.notFound("SITE_NOT_FOUND", "Site not found");
@@ -5477,19 +5942,34 @@ var require_routes9 = __commonJS({
         const dateStr = typeof req.query.date === "string" ? req.query.date.trim() : (0, dates_1.todayIST)();
         const monthStart = `${dateStr.slice(0, 7)}-01`;
         const canSeeMoney = req.auth.permissions.canViewRatesAndBalances;
+        const isMunshi = req.auth.role === "munshi";
         const summary = await (0, context_1.withOrgTransaction)(req.auth.orgId, async (tx) => {
-          const todayAtt = await tx.query(`select
-           count(*) filter (where units > 0)::int as present,
-           count(*) filter (where units = 0)::int as absent,
-           coalesce(sum(units), 0) as units,
-           coalesce(sum(earned_paise), 0)::bigint as cost
-         from attendance
-         where org_id = $1 and work_date = $2::date and deleted_at is null`, [req.auth.orgId, dateStr]);
-          const totals = await tx.query(`select
-           count(*)::int as workers,
-           coalesce(sum(case when balance_paise > 0 then balance_paise else 0 end), 0)::bigint as outstanding,
-           coalesce(sum(case when balance_paise < 0 then abs(balance_paise) else 0 end), 0)::bigint as advance_excess
-         from worker_balance where org_id = $1`, [req.auth.orgId]);
+          const todayAtt = await tx.query(isMunshi ? `select
+               count(*) filter (where a.units > 0)::int as present,
+               count(*) filter (where a.units = 0)::int as absent,
+               coalesce(sum(a.units), 0) as units,
+               coalesce(sum(a.earned_paise), 0)::bigint as cost
+             from attendance a
+             join site_members sm on sm.site_id = a.site_id and sm.org_id = a.org_id and sm.user_id = $3 and sm.deleted_at is null
+             where a.org_id = $1 and a.work_date = $2::date and a.deleted_at is null` : `select
+               count(*) filter (where units > 0)::int as present,
+               count(*) filter (where units = 0)::int as absent,
+               coalesce(sum(units), 0) as units,
+               coalesce(sum(earned_paise), 0)::bigint as cost
+             from attendance
+             where org_id = $1 and work_date = $2::date and deleted_at is null`, isMunshi ? [req.auth.orgId, dateStr, req.auth.userId] : [req.auth.orgId, dateStr]);
+          const totals = await tx.query(isMunshi ? `select
+               count(*)::int as workers,
+               0::bigint as outstanding,
+               0::bigint as advance_excess
+             from workers w
+             where w.org_id = $1 and w.deleted_at is null
+               and exists (select 1 from worker_sites ws join site_members sm on sm.site_id = ws.site_id and sm.org_id = ws.org_id
+                           where ws.worker_id = w.id and sm.user_id = $2 and ws.deleted_at is null and sm.deleted_at is null)` : `select
+               count(*)::int as workers,
+               coalesce(sum(case when balance_paise > 0 then balance_paise else 0 end), 0)::bigint as outstanding,
+               coalesce(sum(case when balance_paise < 0 then abs(balance_paise) else 0 end), 0)::bigint as advance_excess
+             from worker_balance where org_id = $1`, isMunshi ? [req.auth.orgId, req.auth.userId] : [req.auth.orgId]);
           const advMonth = await tx.query(`select coalesce(sum(t.amount_paise), 0)::bigint as s from transactions t
          where t.org_id = $1 and t.type = 'advance' and t.direction = 'debit'
            and t.txn_date between $2::date and $3::date and t.deleted_at is null
@@ -5527,7 +6007,7 @@ var require_routes9 = __commonJS({
         next(err);
       }
     });
-    router.post("/reports/worker-statement", (0, auth_1.requirePermission)("canGenerateReports"), (0, validate_1.validateBody)(workerStmtSchema), async (req, res, next) => {
+    router.post("/reports/worker-statement", (0, auth_1.requirePermission)("canViewRatesAndBalances"), (0, validate_1.validateBody)(workerStmtSchema), async (req, res, next) => {
       try {
         const b = req.body;
         const data = await (0, context_1.withOrgTransaction)(req.auth.orgId, async (tx) => {
@@ -5646,7 +6126,7 @@ var require_routes9 = __commonJS({
         next(err);
       }
     });
-    router.post("/reports/worker-statement/pdf", (0, auth_1.requirePermission)("canGenerateReports"), (0, validate_1.validateBody)(workerStmtSchema), async (req, res, next) => {
+    router.post("/reports/worker-statement/pdf", (0, auth_1.requirePermission)("canViewRatesAndBalances"), (0, validate_1.validateBody)(workerStmtSchema), async (req, res, next) => {
       try {
         const b = req.body;
         const { payload } = await fetchWorkerStatementData(req.auth.orgId, b);
@@ -5661,7 +6141,7 @@ var require_routes9 = __commonJS({
         next(err);
       }
     });
-    router.post("/reports/worker-statement/send-whatsapp", (0, auth_1.requirePermission)("canGenerateReports"), (0, validate_1.validateBody)(workerStmtSchema), async (req, res, next) => {
+    router.post("/reports/worker-statement/send-whatsapp", (0, auth_1.requirePermission)("canRecordMoney"), (0, validate_1.validateBody)(workerStmtSchema), whatsappRateLimit, async (req, res, next) => {
       try {
         const b = req.body;
         const { payload } = await fetchWorkerStatementData(req.auth.orgId, b);
@@ -6089,7 +6569,16 @@ var require_routes9 = __commonJS({
     router.post("/reports/muster-roll", (0, auth_1.requirePermission)("canGenerateReports"), (0, validate_1.validateBody)(musterSchema), async (req, res, next) => {
       try {
         const b = req.body;
+        const canSeeMoney = req.auth.permissions.canViewRatesAndBalances;
         const data = await (0, context_1.withOrgTransaction)(req.auth.orgId, async (tx) => {
+          if (req.auth.role === "munshi") {
+            if (!b.site_id) {
+              throw errors_1.AppError.forbidden("SITE_REQUIRED", "Munshi can only request muster roll for an assigned site.");
+            }
+            const assigned = await (0, context_1.isUserAssignedToSite)(tx, req.auth.orgId, req.auth.userId, b.site_id);
+            if (!assigned)
+              throw errors_1.AppError.forbidden("SITE_NOT_ASSIGNED", "You are not assigned to this site.");
+          }
           const orgRes = await tx.query(`select name from organizations where id = $1`, [req.auth.orgId]);
           let siteName = "All Sites";
           const params = [req.auth.orgId, b.period_start, b.period_end];
@@ -6173,9 +6662,9 @@ var require_routes9 = __commonJS({
             });
             return {
               ...rest,
-              attendance_earned_paise: s.attendanceEarnedPaise,
-              piece_earned_paise: s.pieceEarnedPaise,
-              total_earned_paise: s.earnedPaise
+              attendance_earned_paise: canSeeMoney ? s.attendanceEarnedPaise : null,
+              piece_earned_paise: canSeeMoney ? s.pieceEarnedPaise : null,
+              total_earned_paise: canSeeMoney ? s.earnedPaise : null
             };
           });
           const payload = {
@@ -6184,9 +6673,9 @@ var require_routes9 = __commonJS({
             period_start: b.period_start,
             period_end: b.period_end,
             totals: {
-              attendance_earned_paise: finalRows.reduce((s, r) => s + r.attendance_earned_paise, 0),
-              piece_earned_paise: finalRows.reduce((s, r) => s + r.piece_earned_paise, 0),
-              total_earned_paise: finalRows.reduce((s, r) => s + r.total_earned_paise, 0)
+              attendance_earned_paise: canSeeMoney ? finalRows.reduce((s, r) => s + Number(r.attendance_earned_paise ?? 0), 0) : null,
+              piece_earned_paise: canSeeMoney ? finalRows.reduce((s, r) => s + Number(r.piece_earned_paise ?? 0), 0) : null,
+              total_earned_paise: canSeeMoney ? finalRows.reduce((s, r) => s + Number(r.total_earned_paise ?? 0), 0) : null
             },
             rows: finalRows
           };
@@ -6255,7 +6744,7 @@ var require_routes9 = __commonJS({
         next(err);
       }
     });
-    router.get("/exports/:id", async (req, res, next) => {
+    router.get("/exports/:id", (0, validate_1.validateUuidParam)("id"), (0, auth_1.requirePermission)("canViewRatesAndBalances"), async (req, res, next) => {
       try {
         const exp = await (0, context_1.withOrgTransaction)(req.auth.orgId, async (tx) => {
           const r = await tx.query(`select id, report_type, status, payload, whatsapp_message, created_at
@@ -6301,24 +6790,110 @@ var require_routes10 = __commonJS({
       device_id: zod_1.z.string().uuid().optional(),
       ops: zod_1.z.array(syncOpSchema).min(1).max(200)
     });
+    var syncTxnCreateSchema = zod_1.z.object({
+      id: zod_1.z.string().uuid().optional(),
+      worker_id: zod_1.z.string().uuid(),
+      site_id: zod_1.z.string().uuid().nullable().optional(),
+      txn_date: zod_1.z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      type: zod_1.z.enum(["advance", "payment", "deduction", "bonus", "opening"]),
+      direction: zod_1.z.enum(["credit", "debit"]).optional(),
+      amount_paise: zod_1.z.number().int().positive().max(1e10),
+      mode: zod_1.z.enum(["cash", "upi", "bank", "cheque", "other"]).nullable().optional(),
+      note: zod_1.z.string().max(400).nullable().optional()
+    });
+    var syncAttCreateSchema = zod_1.z.object({
+      id: zod_1.z.string().uuid().optional(),
+      worker_id: zod_1.z.string().uuid(),
+      site_id: zod_1.z.string().uuid(),
+      work_date: zod_1.z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      units: zod_1.z.number().min(0).max(3),
+      ot_hours: zod_1.z.number().min(0).max(16).default(0),
+      mark: zod_1.z.enum(["P", "H", "A", "L", "WO", "X"]).optional(),
+      note: zod_1.z.string().max(300).nullable().optional()
+    });
+    var syncAttUpdateSchema = zod_1.z.object({
+      id: zod_1.z.string().uuid(),
+      units: zod_1.z.number().min(0).max(3).optional(),
+      ot_hours: zod_1.z.number().min(0).max(16).optional(),
+      mark: zod_1.z.enum(["P", "H", "A", "L", "WO", "X"]).optional(),
+      note: zod_1.z.string().max(300).nullable().optional()
+    });
+    var syncWorkerCreateSchema = zod_1.z.object({
+      id: zod_1.z.string().uuid().optional(),
+      name: zod_1.z.string().trim().min(1).max(120),
+      phone: zod_1.z.string().trim().min(10).optional(),
+      phone_e164: zod_1.z.string().trim().min(10).optional(),
+      category: zod_1.z.enum(["labour", "skilled", "staff", "piece", "gang_member"]).default("labour")
+    });
     router.get("/sync/pull", async (req, res, next) => {
       try {
         const cursor = BigInt(typeof req.query.cursor === "string" && /^\d+$/.test(req.query.cursor) ? req.query.cursor : "0");
         const limitRaw = Number(req.query.limit ?? 100);
         const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(1, Math.floor(limitRaw)), 500) : 100;
+        const isMunshi = req.auth.role === "munshi";
+        const canSeeMoney = req.auth.permissions.canViewRatesAndBalances;
         const data = await (0, context_1.withOrgTransaction)(req.auth.orgId, async (tx) => {
+          const assignedSiteIds = /* @__PURE__ */ new Set();
+          const assignedWorkerIds = /* @__PURE__ */ new Set();
+          if (isMunshi) {
+            const sRes = await tx.query(`select site_id from site_members where org_id = $1 and user_id = $2 and deleted_at is null`, [req.auth.orgId, req.auth.userId]);
+            for (const row of sRes.rows)
+              assignedSiteIds.add(row.site_id);
+            if (assignedSiteIds.size > 0) {
+              const wRes = await tx.query(`select distinct worker_id from worker_sites
+             where org_id = $1 and site_id = any($2::uuid[]) and deleted_at is null`, [req.auth.orgId, Array.from(assignedSiteIds)]);
+              for (const row of wRes.rows)
+                assignedWorkerIds.add(row.worker_id);
+            }
+          }
           const r = await tx.query(`select seq::text as seq, entity, entity_id, action, rev, data, created_at
          from change_log
          where org_id = $1 and seq > $2
          order by seq asc
          limit $3`, [req.auth.orgId, cursor.toString(), limit]);
           const nextCursor = r.rows.length > 0 ? r.rows[r.rows.length - 1].seq : cursor.toString();
+          const filteredChanges = r.rows.filter((row) => {
+            if (!canSeeMoney && (row.entity === "transaction" || row.entity === "rate_history")) {
+              return false;
+            }
+            if (isMunshi) {
+              const d = row.data ?? {};
+              if (row.entity === "site" && !assignedSiteIds.has(row.entity_id))
+                return false;
+              if (row.entity === "worker" && !assignedWorkerIds.has(row.entity_id))
+                return false;
+              if ((row.entity === "attendance" || row.entity === "work_log") && typeof d.site_id === "string" && !assignedSiteIds.has(d.site_id)) {
+                return false;
+              }
+            }
+            return true;
+          }).map((row) => {
+            if (!canSeeMoney && row.data) {
+              const d = { ...row.data };
+              if (row.entity === "attendance") {
+                delete d.day_rate_paise;
+                delete d.earned_paise;
+              } else if (row.entity === "work_log") {
+                delete d.rate_paise;
+                delete d.amount_paise;
+              } else if (row.entity === "worker") {
+                delete d.upi_id;
+                delete d.ifsc;
+                delete d.id_last4;
+                delete d.id_type;
+                delete d.id_number_enc;
+                delete d.bank_account_enc;
+              }
+              return { ...row, data: d };
+            }
+            return row;
+          });
           if (req.auth.deviceId) {
             await tx.query(`update devices set last_sync_cursor = greatest(last_sync_cursor, $1::bigint), last_seen_at = now()
            where id = $2 and user_id = $3`, [nextCursor, req.auth.deviceId, req.auth.userId]);
           }
           return {
-            changes: r.rows,
+            changes: filteredChanges,
             next_cursor: nextCursor,
             has_more: r.rows.length === limit
           };
@@ -6332,13 +6907,14 @@ var require_routes10 = __commonJS({
       try {
         const b = req.body;
         const deviceId = b.device_id ?? req.auth.deviceId ?? null;
+        const today = (0, dates_1.todayIST)();
         const response = await (0, context_1.withOrgTransaction)(req.auth.orgId, async (tx) => {
           const settings = await (0, context_1.getOrgSettings)(tx, req.auth.orgId);
           if (!settings)
             throw errors_1.AppError.notFound("ORG_NOT_FOUND", "Organization not found");
           const results = [];
           for (const op of b.ops) {
-            const dup = await tx.query(`select status, code, message, response from sync_ops where op_id = $1`, [op.op_id]);
+            const dup = await tx.query(`select status, code, message, response from sync_ops where org_id = $1 and op_id = $2`, [req.auth.orgId, op.op_id]);
             if (dup.rows[0]) {
               results.push({
                 op_id: op.op_id,
@@ -6359,40 +6935,55 @@ var require_routes10 = __commonJS({
                 } else if (op.action !== "create") {
                   outcome = { status: "rejected", code: "APPEND_ONLY", message: "Transactions are append-only; use reversal." };
                 } else {
-                  const d = op.data;
-                  const txnDate = String(d.txn_date ?? "");
-                  const locked = txnDate ? await (0, context_1.findClosedSettlementForDate)(tx, req.auth.orgId, txnDate) : null;
-                  if (locked) {
-                    outcome = { status: "rejected", code: "PERIOD_LOCKED", message: "Entry is inside a closed settlement" };
+                  const parsed = syncTxnCreateSchema.safeParse(op.data);
+                  if (!parsed.success) {
+                    outcome = { status: "rejected", code: "VALIDATION_ERROR", message: parsed.error.issues[0]?.message ?? "Invalid transaction data" };
                   } else {
-                    const txnId = String(d.id ?? (0, crypto_1.newId)());
-                    const txnType = String(d.type ?? "advance");
-                    const dir = d.direction === "credit" || d.direction === "debit" ? d.direction : (0, engine_1.getDefaultTxnDirection)(txnType);
-                    const amountPaise = Number(d.amount_paise);
-                    const ins = await tx.query(`insert into transactions (id, org_id, worker_id, site_id, txn_date, type, direction, amount_paise, mode, note, created_by, updated_by)
-                   values ($1, $2, $3, $4, $5::date, $6::txn_type, $7, $8, $9, $10, $11, $11)
-                   returning id, worker_id, site_id, txn_date::text as txn_date, type, direction, amount_paise, mode, note, rev`, [
-                      txnId,
-                      req.auth.orgId,
-                      d.worker_id,
-                      d.site_id ?? null,
-                      txnDate,
-                      txnType,
-                      dir,
-                      amountPaise,
-                      d.mode ?? null,
-                      d.note ?? null,
-                      req.auth.userId
-                    ]);
-                    await (0, context_1.recordChangeLog)(tx, {
-                      orgId: req.auth.orgId,
-                      entity: "transaction",
-                      entityId: txnId,
-                      action: "upsert",
-                      rev: 1,
-                      data: ins.rows[0]
-                    });
-                    outcome = { status: "applied", rev: 1 };
+                    const d = parsed.data;
+                    if (!(0, dates_1.isValidISODate)(d.txn_date) || d.txn_date > today) {
+                      outcome = { status: "rejected", code: "INVALID_DATE", message: "Transaction date must be a valid date up to today." };
+                    } else {
+                      const wOk = await tx.query(`select 1 from workers where id = $1 and org_id = $2 and deleted_at is null`, [d.worker_id, req.auth.orgId]);
+                      const sOk = d.site_id ? await tx.query(`select 1 from sites where id = $1 and org_id = $2 and deleted_at is null`, [d.site_id, req.auth.orgId]) : { rows: [{}] };
+                      if (!wOk.rows[0]) {
+                        outcome = { status: "rejected", code: "WORKER_NOT_FOUND", message: "Worker not found in organization" };
+                      } else if (!sOk.rows[0]) {
+                        outcome = { status: "rejected", code: "SITE_NOT_FOUND", message: "Site not found in organization" };
+                      } else {
+                        await (0, context_1.acquireTxLock)(tx, `period:${req.auth.orgId}:${d.txn_date}`);
+                        const locked = await (0, context_1.findClosedSettlementForDate)(tx, req.auth.orgId, d.txn_date);
+                        if (locked) {
+                          outcome = { status: "rejected", code: "PERIOD_LOCKED", message: "Entry is inside a closed settlement" };
+                        } else {
+                          const txnId = d.id ?? (0, crypto_1.newId)();
+                          const dir = d.type === "opening" && d.direction ? d.direction : (0, engine_1.getDefaultTxnDirection)(d.type);
+                          const ins = await tx.query(`insert into transactions (id, org_id, worker_id, site_id, txn_date, type, direction, amount_paise, mode, note, created_by, updated_by)
+                         values ($1, $2, $3, $4, $5::date, $6::txn_type, $7, $8, $9, $10, $11, $11)
+                         returning id, worker_id, site_id, txn_date::text as txn_date, type, direction, amount_paise, mode, note, rev`, [
+                            txnId,
+                            req.auth.orgId,
+                            d.worker_id,
+                            d.site_id ?? null,
+                            d.txn_date,
+                            d.type,
+                            dir,
+                            d.amount_paise,
+                            d.mode ?? null,
+                            d.note ?? null,
+                            req.auth.userId
+                          ]);
+                          await (0, context_1.recordChangeLog)(tx, {
+                            orgId: req.auth.orgId,
+                            entity: "transaction",
+                            entityId: txnId,
+                            action: "upsert",
+                            rev: 1,
+                            data: ins.rows[0]
+                          });
+                          outcome = { status: "applied", rev: 1 };
+                        }
+                      }
+                    }
                   }
                 }
               } else if (op.entity === "attendance") {
@@ -6401,6 +6992,8 @@ var require_routes10 = __commonJS({
                 } else if (op.action === "delete") {
                   if (!req.auth.permissions.canSoftDelete) {
                     outcome = { status: "rejected", code: "PERMISSION_DENIED", message: "Only owner can delete" };
+                  } else if (typeof op.data.id !== "string") {
+                    outcome = { status: "rejected", code: "VALIDATION_ERROR", message: "Missing attendance id" };
                   } else {
                     const del = await tx.query(`update attendance set deleted_at = now(), rev = rev + 1, updated_at = now()
                    where id = $1 and org_id = $2 and deleted_at is null returning id, rev`, [op.data.id, req.auth.orgId]);
@@ -6419,83 +7012,152 @@ var require_routes10 = __commonJS({
                     }
                   }
                 } else if (op.action === "update") {
-                  const curRes = await tx.query(`select * from attendance where id = $1 and org_id = $2 and deleted_at is null`, [op.data.id, req.auth.orgId]);
-                  const cur = curRes.rows[0];
-                  if (!cur) {
-                    outcome = { status: "rejected", code: "NOT_FOUND", message: "Attendance row not found" };
+                  const parsed = syncAttUpdateSchema.safeParse(op.data);
+                  if (!parsed.success) {
+                    outcome = { status: "rejected", code: "VALIDATION_ERROR", message: parsed.error.issues[0]?.message ?? "Invalid attendance update" };
                   } else {
-                    const workDate = (0, dates_1.toISODateString)(cur.work_date);
-                    const locked = await (0, context_1.findClosedSettlementForDate)(tx, req.auth.orgId, workDate);
-                    if (locked || cur.state === "locked") {
-                      outcome = { status: "rejected", code: "PERIOD_LOCKED", message: "Entry is inside a closed settlement" };
-                    } else if (op.base_rev !== void 0 && Number(cur.rev) > op.base_rev) {
-                      outcome = {
-                        status: "conflict",
-                        rev: Number(cur.rev),
-                        code: "REV_CONFLICT",
-                        message: `Server has newer revision ${cur.rev} (base_rev was ${op.base_rev}).`
-                      };
+                    const d = parsed.data;
+                    const curRes = await tx.query(`select * from attendance where id = $1 and org_id = $2 and deleted_at is null`, [d.id, req.auth.orgId]);
+                    const cur = curRes.rows[0];
+                    if (!cur) {
+                      outcome = { status: "rejected", code: "NOT_FOUND", message: "Attendance row not found" };
                     } else {
-                      const units = op.data.units !== void 0 ? Number(op.data.units) : Number(cur.units);
-                      const otHours = op.data.ot_hours !== void 0 ? Number(op.data.ot_hours) : Number(cur.ot_hours);
-                      const mark = op.data.mark ?? (0, engine_1.inferMarkFromUnits)(units);
-                      const calc = (0, engine_1.calculateDailyEarnings)({
-                        units,
-                        dayRatePaise: Number(cur.day_rate_paise),
-                        otHours,
-                        otMultiplier: Number(cur.ot_multiplier)
-                      });
-                      const upd = await tx.query(`update attendance set mark = $1, units = $2, ot_hours = $3, earned_paise = $4,
-                            note = coalesce($5, note), rev = rev + 1, updated_by = $6, updated_at = now()
-                     where id = $7 and org_id = $8 returning *`, [mark, units, otHours, calc.earnedPaise, op.data.note ?? null, req.auth.userId, cur.id, req.auth.orgId]);
-                      await (0, context_1.recordChangeLog)(tx, {
-                        orgId: req.auth.orgId,
-                        entity: "attendance",
-                        entityId: cur.id,
-                        action: "upsert",
-                        rev: upd.rows[0].rev,
-                        data: upd.rows[0]
-                      });
-                      outcome = { status: "applied", rev: upd.rows[0].rev };
+                      const workDate = (0, dates_1.toISODateString)(cur.work_date);
+                      const siteOk = req.auth.role !== "munshi" || await (0, context_1.isUserAssignedToSite)(tx, req.auth.orgId, req.auth.userId, cur.site_id);
+                      const backdateBad = req.auth.role === "munshi" && (0, dates_1.diffDays)(today, workDate) > settings.munshi_backdate_days;
+                      if (!siteOk) {
+                        outcome = { status: "rejected", code: "SITE_NOT_ASSIGNED", message: "You are not assigned to this site" };
+                      } else if (workDate > today || backdateBad) {
+                        outcome = { status: "rejected", code: "DATE_NOT_ALLOWED", message: "Date violates attendance rules" };
+                      } else {
+                        await (0, context_1.acquireTxLock)(tx, `period:${req.auth.orgId}:${workDate}`);
+                        const locked = await (0, context_1.findClosedSettlementForDate)(tx, req.auth.orgId, workDate);
+                        if (locked || cur.state === "locked") {
+                          outcome = { status: "rejected", code: "PERIOD_LOCKED", message: "Entry is inside a closed settlement" };
+                        } else if (op.base_rev !== void 0 && Number(cur.rev) > op.base_rev) {
+                          outcome = {
+                            status: "conflict",
+                            rev: Number(cur.rev),
+                            code: "REV_CONFLICT",
+                            message: `Server has newer revision ${cur.rev} (base_rev was ${op.base_rev}).`
+                          };
+                        } else {
+                          const units = d.units !== void 0 ? d.units : Number(cur.units);
+                          const otHours = d.ot_hours !== void 0 ? d.ot_hours : Number(cur.ot_hours);
+                          const otherRes = await tx.query(`select coalesce(sum(units), 0) as s from attendance
+                         where org_id = $1 and worker_id = $2 and work_date = $3::date and site_id <> $4 and deleted_at is null`, [req.auth.orgId, cur.worker_id, workDate, cur.site_id]);
+                          if (Number(otherRes.rows[0]?.s ?? 0) + units > 3) {
+                            outcome = { status: "rejected", code: "DAILY_UNIT_LIMIT_EXCEEDED", message: "Combined daily units cannot exceed 3." };
+                          } else {
+                            const mark = d.mark ?? (0, engine_1.inferMarkFromUnits)(units);
+                            const calc = (0, engine_1.calculateDailyEarnings)({
+                              units,
+                              dayRatePaise: Number(cur.day_rate_paise),
+                              otHours,
+                              otMultiplier: Number(cur.ot_multiplier)
+                            });
+                            const upd = await tx.query(`update attendance set mark = $1, units = $2, ot_hours = $3, earned_paise = $4,
+                                  note = coalesce($5, note), rev = rev + 1, updated_by = $6, updated_at = now()
+                           where id = $7 and org_id = $8 returning *`, [mark, units, otHours, calc.earnedPaise, d.note ?? null, req.auth.userId, cur.id, req.auth.orgId]);
+                            await (0, context_1.recordChangeLog)(tx, {
+                              orgId: req.auth.orgId,
+                              entity: "attendance",
+                              entityId: cur.id,
+                              action: "upsert",
+                              rev: upd.rows[0].rev,
+                              data: upd.rows[0]
+                            });
+                            outcome = { status: "applied", rev: upd.rows[0].rev };
+                          }
+                        }
+                      }
                     }
                   }
                 } else {
-                  const d = op.data;
-                  const workDate = String(d.work_date ?? "");
-                  const locked = await (0, context_1.findClosedSettlementForDate)(tx, req.auth.orgId, workDate);
-                  if (locked) {
-                    outcome = { status: "rejected", code: "PERIOD_LOCKED", message: "Entry is inside a closed settlement" };
+                  const parsed = syncAttCreateSchema.safeParse(op.data);
+                  if (!parsed.success) {
+                    outcome = { status: "rejected", code: "VALIDATION_ERROR", message: parsed.error.issues[0]?.message ?? "Invalid attendance data" };
                   } else {
-                    const { ratePaise } = await (0, context_1.getWorkerDayRateOnDate)(tx, req.auth.orgId, String(d.worker_id), workDate, settings.monthly_divisor);
-                    const units = Number(d.units ?? 0);
-                    const otHours = Number(d.ot_hours ?? 0);
-                    const calc = (0, engine_1.calculateDailyEarnings)({
-                      units,
-                      dayRatePaise: ratePaise,
-                      otHours,
-                      otMultiplier: Number(settings.ot_multiplier)
-                    });
-                    const id = String(d.id ?? (0, crypto_1.newId)());
-                    const ins = await tx.query(`insert into attendance (id, org_id, worker_id, site_id, work_date, mark, units, ot_hours, day_rate_paise, ot_multiplier, earned_paise, note, marked_by, created_by, updated_by)
-                   values ($1, $2, $3, $4, $5::date, $6, $7, $8, $9, $10, $11, $12, $13, $13, $13)
-                   returning *`, [
-                      id,
-                      req.auth.orgId,
-                      d.worker_id,
-                      d.site_id,
-                      workDate,
-                      d.mark ?? (0, engine_1.inferMarkFromUnits)(units),
-                      units,
-                      otHours,
-                      ratePaise,
-                      Number(settings.ot_multiplier),
-                      calc.earnedPaise,
-                      d.note ?? null,
-                      req.auth.userId
-                    ]);
+                    const d = parsed.data;
+                    const siteOk = req.auth.role !== "munshi" || await (0, context_1.isUserAssignedToSite)(tx, req.auth.orgId, req.auth.userId, d.site_id);
+                    const backdateBad = req.auth.role === "munshi" && (0, dates_1.diffDays)(today, d.work_date) > settings.munshi_backdate_days;
+                    if (!siteOk) {
+                      outcome = { status: "rejected", code: "SITE_NOT_ASSIGNED", message: "You are not assigned to this site" };
+                    } else if (!(0, dates_1.isValidISODate)(d.work_date) || d.work_date > today || backdateBad) {
+                      outcome = { status: "rejected", code: "DATE_NOT_ALLOWED", message: "Date violates attendance rules" };
+                    } else {
+                      const wOk = await tx.query(`select 1 from workers where id = $1 and org_id = $2 and deleted_at is null`, [d.worker_id, req.auth.orgId]);
+                      const sOk = await tx.query(`select 1 from sites where id = $1 and org_id = $2 and deleted_at is null`, [d.site_id, req.auth.orgId]);
+                      if (!wOk.rows[0] || !sOk.rows[0]) {
+                        outcome = { status: "rejected", code: "NOT_FOUND", message: "Worker or site not found in organization" };
+                      } else {
+                        await (0, context_1.acquireTxLock)(tx, `period:${req.auth.orgId}:${d.work_date}`);
+                        const locked = await (0, context_1.findClosedSettlementForDate)(tx, req.auth.orgId, d.work_date);
+                        if (locked) {
+                          outcome = { status: "rejected", code: "PERIOD_LOCKED", message: "Entry is inside a closed settlement" };
+                        } else {
+                          const otherRes = await tx.query(`select coalesce(sum(units), 0) as s from attendance
+                         where org_id = $1 and worker_id = $2 and work_date = $3::date and site_id <> $4 and deleted_at is null`, [req.auth.orgId, d.worker_id, d.work_date, d.site_id]);
+                          if (Number(otherRes.rows[0]?.s ?? 0) + d.units > 3) {
+                            outcome = { status: "rejected", code: "DAILY_UNIT_LIMIT_EXCEEDED", message: "Combined daily units cannot exceed 3." };
+                          } else {
+                            const { ratePaise } = await (0, context_1.getWorkerDayRateOnDate)(tx, req.auth.orgId, d.worker_id, d.work_date, settings.monthly_divisor);
+                            const calc = (0, engine_1.calculateDailyEarnings)({
+                              units: d.units,
+                              dayRatePaise: ratePaise,
+                              otHours: d.ot_hours,
+                              otMultiplier: Number(settings.ot_multiplier)
+                            });
+                            const id = d.id ?? (0, crypto_1.newId)();
+                            const ins = await tx.query(`insert into attendance (id, org_id, worker_id, site_id, work_date, mark, units, ot_hours, day_rate_paise, ot_multiplier, earned_paise, note, marked_by, created_by, updated_by)
+                           values ($1, $2, $3, $4, $5::date, $6, $7, $8, $9, $10, $11, $12, $13, $13, $13)
+                           returning *`, [
+                              id,
+                              req.auth.orgId,
+                              d.worker_id,
+                              d.site_id,
+                              d.work_date,
+                              d.mark ?? (0, engine_1.inferMarkFromUnits)(d.units),
+                              d.units,
+                              d.ot_hours,
+                              ratePaise,
+                              Number(settings.ot_multiplier),
+                              calc.earnedPaise,
+                              d.note ?? null,
+                              req.auth.userId
+                            ]);
+                            await (0, context_1.recordChangeLog)(tx, {
+                              orgId: req.auth.orgId,
+                              entity: "attendance",
+                              entityId: id,
+                              action: "upsert",
+                              rev: 1,
+                              data: ins.rows[0]
+                            });
+                            outcome = { status: "applied", rev: 1 };
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              } else if (op.entity === "worker") {
+                if (!req.auth.permissions.canAddWorker) {
+                  outcome = { status: "rejected", code: "PERMISSION_DENIED", message: "Role cannot edit workers" };
+                } else if (op.action === "create") {
+                  const parsed = syncWorkerCreateSchema.safeParse(op.data);
+                  if (!parsed.success || !(parsed.data.phone || parsed.data.phone_e164)) {
+                    outcome = { status: "rejected", code: "VALIDATION_ERROR", message: "Invalid worker data" };
+                  } else {
+                    const d = parsed.data;
+                    const id = d.id ?? (0, crypto_1.newId)();
+                    const phone = (0, phone_1.normalizeIndianPhone)(String(d.phone ?? d.phone_e164));
+                    const ins = await tx.query(`insert into workers (id, org_id, name, phone_e164, category, created_by, updated_by)
+                   values ($1, $2, $3, $4, $5::worker_category, $6, $6)
+                   returning id, name, phone_e164, category, status, rev`, [id, req.auth.orgId, d.name, phone, d.category, req.auth.userId]);
                     await (0, context_1.recordChangeLog)(tx, {
                       orgId: req.auth.orgId,
-                      entity: "attendance",
+                      entity: "worker",
                       entityId: id,
                       action: "upsert",
                       rev: 1,
@@ -6503,25 +7165,6 @@ var require_routes10 = __commonJS({
                     });
                     outcome = { status: "applied", rev: 1 };
                   }
-                }
-              } else if (op.entity === "worker") {
-                if (!req.auth.permissions.canAddWorker) {
-                  outcome = { status: "rejected", code: "PERMISSION_DENIED", message: "Role cannot edit workers" };
-                } else if (op.action === "create") {
-                  const id = String(op.data.id ?? (0, crypto_1.newId)());
-                  const phone = (0, phone_1.normalizeIndianPhone)(String(op.data.phone ?? op.data.phone_e164));
-                  const ins = await tx.query(`insert into workers (id, org_id, name, phone_e164, category, created_by, updated_by)
-                 values ($1, $2, $3, $4, $5::worker_category, $6, $6)
-                 returning id, name, phone_e164, category, status, rev`, [id, req.auth.orgId, op.data.name, phone, op.data.category ?? "labour", req.auth.userId]);
-                  await (0, context_1.recordChangeLog)(tx, {
-                    orgId: req.auth.orgId,
-                    entity: "worker",
-                    entityId: id,
-                    action: "upsert",
-                    rev: 1,
-                    data: ins.rows[0]
-                  });
-                  outcome = { status: "applied", rev: 1 };
                 } else {
                   outcome = { status: "rejected", code: "UNSUPPORTED_OP", message: "Use REST endpoint for worker updates/deletes" };
                 }
@@ -6604,8 +7247,7 @@ var require_routes11 = __commonJS({
     var context_1 = require_context();
     var auth_1 = require_auth();
     var router = (0, express_1.Router)();
-    router.use(auth_1.requireAuth);
-    router.use((0, auth_1.requirePermission)("canViewAudit"));
+    router.use("/audit", auth_1.requireAuth, (0, auth_1.requirePermission)("canViewAudit"));
     router.get("/audit", async (req, res, next) => {
       try {
         const entity = typeof req.query.entity === "string" ? req.query.entity.trim() : "";
@@ -6674,33 +7316,32 @@ var require_app = __commonJS({
       app.set("trust proxy", 1);
       app.use((0, helmet_1.default)());
       app.use((0, cors_1.default)({
-        origin: env_1.env.corsOrigin === "*" ? true : env_1.env.corsOrigin.split(",").map((s) => s.trim()),
+        origin: (origin, cb) => {
+          if (!origin)
+            return cb(null, true);
+          if (env_1.env.corsAllowedOrigins === true)
+            return cb(null, true);
+          if (env_1.env.corsAllowedOrigins.includes(origin))
+            return cb(null, true);
+          return cb(null, false);
+        },
         credentials: true
       }));
       app.use(express_1.default.json({ limit: "1mb" }));
       const apiLimiter = new rateLimit_1.SlidingWindowRateLimiter(env_1.env.rateLimitApiPerMin, 6e4);
-      app.use("/api/v1", (0, rateLimit_1.rateLimitMiddleware)(apiLimiter, (req) => `api:${req.auth?.userId ?? req.ip ?? "unknown"}`));
+      app.use("/api/v1", (0, rateLimit_1.rateLimitMiddleware)(apiLimiter, (req) => `api:${req.ip ?? "unknown"}`));
       app.get("/health", async (_req, res) => {
         let dbConnected = false;
-        let tableCount = null;
-        let dbErrorCode = null;
         try {
           const db = (0, client_1.getDb)();
-          const r = await db.query(`select count(*)::int as c from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'`);
+          await db.query("select 1");
           dbConnected = true;
-          tableCount = Number(r.rows[0]?.c ?? 0);
-        } catch (err) {
+        } catch {
           dbConnected = false;
-          dbErrorCode = typeof err?.code === "string" ? err.code : err?.name ?? "DB_ERROR";
         }
         res.status(dbConnected ? 200 : 503).json({
           ok: dbConnected,
-          service: "hazribook-api",
-          auth_mode: "password-google-no-otp",
-          db_configured: Boolean(env_1.env.databaseUrl),
-          db_connected: dbConnected,
-          table_count: tableCount,
-          ...dbErrorCode ? { db_error_code: dbErrorCode } : {}
+          service: "hazribook-api"
         });
       });
       app.use("/api/v1", routes_1.default);
@@ -6762,7 +7403,8 @@ var require_retention = __commonJS({
         const aud = await tx.query(`delete from audit_log where created_at < $1::timestamptz`, [cutoffIso]);
         const chg = await tx.query(`delete from change_log where created_at < $1::timestamptz`, [cutoffIso]);
         const syn = await tx.query(`delete from sync_ops where created_at < $1::timestamptz`, [cutoffIso]);
-        const idem = await tx.query(`delete from idempotency_keys where created_at < $1::timestamptz`, [cutoffIso]);
+        const idem = await tx.query(`delete from idempotency_keys where created_at < now() - interval '72 hours'`);
+        const rl = await tx.query(`delete from rate_limit_buckets where updated_at < now() - interval '1 hour'`).catch(() => ({ rowCount: 0 }));
         const tok = await tx.query(`delete from refresh_tokens
        where expires_at < now() - interval '7 days'
           or (revoked_at is not null and revoked_at < now() - interval '30 days')`);
@@ -6783,6 +7425,7 @@ var require_retention = __commonJS({
             change_log: chg.rowCount,
             sync_ops: syn.rowCount,
             idempotency_keys: idem.rowCount,
+            rate_limit_buckets: rl.rowCount,
             refresh_tokens: tok.rowCount,
             invitations: inv.rowCount
           }
@@ -6804,13 +7447,70 @@ var require_retention = __commonJS({
   }
 });
 
+// backend/dist/db/securitySchema.js
+var require_securitySchema = __commonJS({
+  "backend/dist/db/securitySchema.js"(exports2) {
+    "use strict";
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.ensureSecuritySchema = ensureSecuritySchema;
+    var done = false;
+    async function ensureSecuritySchema(db) {
+      if (done)
+        return;
+      try {
+        await db.exec(`
+      alter table users add column if not exists failed_pin_count int not null default 0;
+      alter table users add column if not exists pin_locked_until timestamptz;
+      alter table idempotency_keys add column if not exists request_hash text;
+
+      create table if not exists recovery_codes (
+        id uuid primary key,
+        user_id uuid not null references users(id) on delete cascade,
+        code_hash text not null,
+        code_lookup text,
+        used_at timestamptz,
+        created_at timestamptz not null default now()
+      );
+      alter table recovery_codes add column if not exists code_lookup text;
+
+      create table if not exists password_resets (
+        id uuid primary key,
+        user_id uuid not null references users(id) on delete cascade,
+        code_hash text not null,
+        code_lookup text,
+        expires_at timestamptz not null,
+        created_by uuid references users(id),
+        used_at timestamptz,
+        created_at timestamptz not null default now()
+      );
+      alter table password_resets add column if not exists code_lookup text;
+
+      create table if not exists rate_limit_buckets (
+        bucket_key text primary key,
+        window_start timestamptz not null,
+        count int not null default 0,
+        updated_at timestamptz not null default now()
+      );
+
+      create unique index if not exists sync_ops_org_op_uq on sync_ops (org_id, op_id);
+      create index if not exists idx_recovery_codes_lookup on recovery_codes (user_id, code_lookup) where used_at is null;
+      create index if not exists idx_password_resets_lookup on password_resets (user_id, code_lookup) where used_at is null;
+      create index if not exists idx_rate_limit_updated on rate_limit_buckets (updated_at);
+    `);
+        done = true;
+      } catch (err) {
+        console.warn("[security-schema] Auto-ensure skipped:", err instanceof Error ? err.message : "unknown");
+      }
+    }
+  }
+});
+
 // backend/vercel-entry.ts
 var vercel_entry_exports = {};
 __export(vercel_entry_exports, {
   default: () => handler
 });
 module.exports = __toCommonJS(vercel_entry_exports);
-var import_node_crypto = __toESM(require("node:crypto"));
 var appPromise = null;
 function resolveDbUrl() {
   return (process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.POSTGRES_PRISMA_URL || process.env.POSTGRES_URL_NON_POOLING || "").trim();
@@ -6822,17 +7522,8 @@ async function getHandler() {
       res.setHeader("Content-Type", "application/json");
       const url = (req.url ?? "/").split("?")[0];
       if (url === "/health") {
-        res.statusCode = 200;
-        res.end(
-          JSON.stringify({
-            ok: true,
-            service: "hazribook-api",
-            auth_mode: "password-google-no-otp",
-            db_configured: false,
-            db_connected: false,
-            message: "Add DATABASE_URL (Supabase IPv4 Pooler URI) in Vercel Project Settings -> Environment Variables, then redeploy."
-          })
-        );
+        res.statusCode = 503;
+        res.end(JSON.stringify({ ok: false, service: "hazribook-api" }));
         return;
       }
       res.statusCode = 503;
@@ -6840,24 +7531,36 @@ async function getHandler() {
         JSON.stringify({
           error: {
             code: "DB_NOT_CONFIGURED",
-            message: "Database not configured yet. Add DATABASE_URL (Supabase IPv4 Pooler URI) in Vercel Project Settings -> Environment Variables and redeploy."
+            message: "Database not configured. Add DATABASE_URL in Vercel Environment Variables and redeploy."
           }
         })
       );
     };
   }
-  if (!process.env.JWT_ACCESS_SECRET || process.env.JWT_ACCESS_SECRET.length < 16) {
-    process.env.JWT_ACCESS_SECRET = import_node_crypto.default.randomBytes(32).toString("base64url");
-  }
-  if (!process.env.FIELD_ENCRYPTION_KEY || process.env.FIELD_ENCRYPTION_KEY.length < 16) {
-    process.env.FIELD_ENCRYPTION_KEY = import_node_crypto.default.randomBytes(32).toString("base64url");
+  const hasJwtSecret = Boolean(process.env.JWT_ACCESS_SECRET && process.env.JWT_ACCESS_SECRET.length >= 16);
+  const hasEncKey = Boolean(process.env.FIELD_ENCRYPTION_KEY && process.env.FIELD_ENCRYPTION_KEY.length >= 16);
+  if (!hasJwtSecret || !hasEncKey) {
+    return (_req, res) => {
+      res.setHeader("Content-Type", "application/json");
+      res.statusCode = 503;
+      res.end(
+        JSON.stringify({
+          error: {
+            code: "CONFIG_ERROR",
+            message: "Server security secrets (JWT_ACCESS_SECRET / FIELD_ENCRYPTION_KEY) are not configured properly."
+          }
+        })
+      );
+    };
   }
   if (!appPromise) {
     appPromise = (async () => {
       const { initDb } = await Promise.resolve().then(() => __toESM(require_client()));
       const { createApp } = await Promise.resolve().then(() => __toESM(require_app()));
       const { maybeRunDailyRetention } = await Promise.resolve().then(() => __toESM(require_retention()));
+      const { ensureSecuritySchema } = await Promise.resolve().then(() => __toESM(require_securitySchema()));
       const db = await initDb();
+      await ensureSecuritySchema(db);
       void maybeRunDailyRetention(db);
       return createApp();
     })();
