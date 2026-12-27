@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Action, Bilingual, copyAt, field } from './HazriControls'
 import { ActionSpinner } from './Loaders'
@@ -28,7 +28,7 @@ export interface SessionInfo {
   hasAppPin?: boolean
 }
 
-type Mode = 'login' | 'register' | 'invite'
+type Mode = 'login' | 'register' | 'invite' | 'recover'
 
 export default function AuthGate({
   en,
@@ -50,10 +50,35 @@ export default function AuthGate({
   const [email, setEmail] = useState('')
   const [orgName, setOrgName] = useState('')
   const [inviteCode, setInviteCode] = useState(() => new URLSearchParams(window.location.search).get('code') ?? '')
+  const [invitePreview, setInvitePreview] = useState<{ org_name: string; role: string } | null>(null)
+  const [invitePreviewErr, setInvitePreviewErr] = useState('')
+  const [recoveryCode, setRecoveryCode] = useState('')
+  const [resetDone, setResetDone] = useState(false)
   const [showPwd, setShowPwd] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const t = (c: Copy) => copyAt(en, c)
+
+  // AU-4: Live invite code preview (no PII — org name + role only)
+  useEffect(() => {
+    if (mode !== 'invite') return
+    const clean = inviteCode.trim().toUpperCase()
+    if (clean.length < 6) {
+      setInvitePreview(null)
+      setInvitePreviewErr('')
+      return
+    }
+    let cancelled = false
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await apiFetch<{ org_name: string; role: string }>(`/invites/${encodeURIComponent(clean)}/preview`, { skipAuth: true })
+        if (!cancelled) { setInvitePreview(res); setInvitePreviewErr('') }
+      } catch (err: any) {
+        if (!cancelled) { setInvitePreview(null); setInvitePreviewErr(err?.message ?? (en ? 'Invalid or expired code' : 'कोड गलत या समाप्त हो चुका है')) }
+      }
+    }, 300)
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [inviteCode, mode, en])
 
   const finishAuth = async (access: string, refresh: string) => {
     setTokens(access, refresh)
@@ -97,6 +122,16 @@ export default function AuthGate({
           },
         })
         await finishAuth(res.access_token, res.refresh_token)
+      } else if (mode === 'recover') {
+        await apiFetch('/auth/reset-with-code', {
+          method: 'POST',
+          skipAuth: true,
+          body: { identifier: identifier.trim(), code: recoveryCode.trim(), new_password: password },
+        })
+        setResetDone(true)
+        setRecoveryCode('')
+        setPassword('')
+        setMode('login')
       } else {
         const res = await apiFetch<any>('/auth/join-invite', {
           method: 'POST',
@@ -121,8 +156,8 @@ export default function AuthGate({
   }
 
   return (
-    <div className="min-h-screen bg-paper px-4 py-8 text-ink sm:py-12">
-      <div className="mx-auto grid max-w-5xl overflow-hidden rounded-3xl border border-line bg-surface shadow-card lg:grid-cols-[1.05fr_1fr]">
+    <div className="grid min-h-screen place-items-center bg-paper px-4 py-6 text-ink">
+      <div className="mx-auto grid w-full max-w-5xl overflow-hidden rounded-3xl border border-line bg-surface shadow-card lg:grid-cols-[1.05fr_1fr]">
         {/* Left Blueprint Brand Panel */}
         <div className="relative flex flex-col justify-between overflow-hidden bg-navy p-7 text-white sm:p-10">
           <svg aria-hidden="true" className="pointer-events-none absolute inset-0 h-full w-full opacity-20" viewBox="0 0 400 500" fill="none">
@@ -260,6 +295,16 @@ export default function AuthGate({
                     required
                   />
                 </label>
+                {invitePreview && (
+                  <div className="rounded-xl border border-[#b9d9bd] bg-[#eaf5e9] px-3.5 py-2 text-xs font-bold text-[#1e5624]">
+                    ✓ {t(['जुड़ रहे हैं:', 'Joining:'])} {invitePreview.org_name} · <span className="uppercase">{invitePreview.role}</span>
+                  </div>
+                )}
+                {invitePreviewErr && (
+                  <div className="rounded-xl border border-due/30 bg-[#ffefed] px-3.5 py-2 text-xs font-bold text-due">
+                    {invitePreviewErr}
+                  </div>
+                )}
                 <label className="grid gap-1 text-sm font-semibold">
                   {t(['आपका नाम', 'Your Name'])}
                   <input className={field} value={name} onChange={e => setName(e.target.value)} placeholder="Vikram Singh" required />
@@ -277,8 +322,24 @@ export default function AuthGate({
               </>
             )}
 
+            {mode === 'recover' && (
+              <>
+                <h2 className="text-2xl font-extrabold text-primary">
+                  {t(['रिकवरी कोड से पासवर्ड बदलें', 'Reset with Recovery Code'])}
+                </h2>
+                <label className="grid gap-1 text-sm font-semibold">
+                  {t(['मोबाइल नंबर या ईमेल', 'Mobile number or Email'])}
+                  <input className={field} value={identifier} onChange={e => setIdentifier(e.target.value)} placeholder="9876543210" required />
+                </label>
+                <label className="grid gap-1 text-sm font-semibold">
+                  {t(['रिकवरी कोड (XXXX-XXXX)', 'Recovery Code (XXXX-XXXX)'])}
+                  <input className={`${field} uppercase tracking-[0.14em] font-extrabold`} value={recoveryCode} onChange={e => setRecoveryCode(e.target.value.toUpperCase())} placeholder="AB23-CD45" required />
+                </label>
+              </>
+            )}
+
             <label className="grid gap-1 text-sm font-semibold">
-              {t(['पासवर्ड', 'Password'])}
+              {mode === 'recover' ? t(['नया पासवर्ड', 'New Password']) : t(['पासवर्ड', 'Password'])}
               <div className="relative">
                 <input
                   className={`${field} pr-16`}
@@ -305,6 +366,12 @@ export default function AuthGate({
               </div>
             </label>
 
+            {resetDone && (
+              <div role="status" className="rounded-xl border border-[#b9d9bd] bg-[#eaf5e9] px-3.5 py-2.5 text-sm font-semibold text-[#1e5624]">
+                {t(['पासवर्ड बदल गया! नए पासवर्ड से लॉगिन करें।', 'Password updated! Sign in with your new password.'])}
+              </div>
+            )}
+
             {error && (
               <div role="alert" className="rounded-xl border border-due/30 bg-[#ffefed] px-3.5 py-2.5 text-sm font-semibold text-due">
                 {error}
@@ -321,8 +388,29 @@ export default function AuthGate({
                 ? t(['लॉगिन करें', 'Sign In'])
                 : mode === 'register'
                 ? t(['खाता बनाएँ', 'Create Account'])
+                : mode === 'recover'
+                ? t(['पासवर्ड रीसेट करें', 'Reset Password'])
                 : t(['टीम में जुड़ें', 'Join Team'])}
             </Action>
+
+            {mode === 'login' && (
+              <button
+                type="button"
+                onClick={() => { setMode('recover'); setError(''); setResetDone(false) }}
+                className="min-h-11 w-full text-center text-xs font-bold text-primary underline hover:text-navy"
+              >
+                {t(['पासवर्ड भूल गए? रिकवरी कोड से रीसेट करें', 'Forgot password? Reset with recovery code'])}
+              </button>
+            )}
+            {mode === 'recover' && (
+              <button
+                type="button"
+                onClick={() => { setMode('login'); setError('') }}
+                className="min-h-11 w-full text-center text-xs font-bold text-muted underline"
+              >
+                {t(['लॉगिन पर वापस जाएं', 'Back to Sign In'])}
+              </button>
+            )}
           </form>
         </div>
       </div>

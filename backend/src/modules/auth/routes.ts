@@ -88,6 +88,51 @@ const preferencesSchema = z.object({
   lang: z.enum(['hi', 'en', 'hinglish']).optional(),
 });
 
+const resetWithCodeSchema = z.object({
+  identifier: z.string().trim().min(3),
+  code: z.string().trim().min(6).max(20),
+  new_password: z.string().min(6, 'Password must be at least 6 characters').max(128),
+});
+
+const changePasswordSchema = z.object({
+  current_password: z.string().min(1),
+  new_password: z.string().min(6, 'Password must be at least 6 characters').max(128),
+});
+
+let recoveryTablesReady = false;
+async function ensureRecoveryTables(db: ReturnType<typeof getDb>) {
+  if (recoveryTablesReady) return;
+  await db.exec(`
+    create table if not exists recovery_codes (
+      id uuid primary key,
+      user_id uuid not null references users(id) on delete cascade,
+      code_hash text not null,
+      used_at timestamptz,
+      created_at timestamptz not null default now()
+    );
+    create table if not exists password_resets (
+      id uuid primary key,
+      user_id uuid not null references users(id) on delete cascade,
+      code_hash text not null,
+      expires_at timestamptz not null,
+      created_by uuid references users(id),
+      used_at timestamptz,
+      created_at timestamptz not null default now()
+    );
+  `);
+  recoveryTablesReady = true;
+}
+
+function generateRecoveryCode(): string {
+  const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  const bytes = generateOpaqueToken(12);
+  let out = '';
+  for (let i = 0; i < 8; i++) {
+    out += alphabet[bytes.charCodeAt(i % bytes.length) % alphabet.length];
+  }
+  return `${out.slice(0, 4)}-${out.slice(4, 8)}`;
+}
+
 async function seedDefaultWorkTypes(tx: DbExecutor, orgId: string, userId: string) {
   const defaults = [
     { name: 'Plaster', name_hi: 'प्लास्टर', unit: 'sq ft', rate: 2200 },
@@ -590,7 +635,18 @@ router.post('/auth/refresh', validateBody(refreshSchema), async (req, res, next)
       );
 
       const tok = tokRes.rows[0];
-      if (!tok || tok.revoked_at || new Date(tok.expires_at).getTime() < Date.now()) {
+      if (!tok) {
+        throw AppError.unauthorized('INVALID_REFRESH_TOKEN', 'Session expired. Please log in again.');
+      }
+      // B14: Refresh-token reuse detection — presenting an already-revoked token revokes the entire user family!
+      if (tok.revoked_at) {
+        await tx.query(
+          `update refresh_tokens set revoked_at = now() where user_id = $1 and revoked_at is null`,
+          [tok.user_id]
+        );
+        throw AppError.unauthorized('REFRESH_TOKEN_REUSED', 'Security warning: session revoked. Please log in again.');
+      }
+      if (new Date(tok.expires_at).getTime() < Date.now()) {
         throw AppError.unauthorized('INVALID_REFRESH_TOKEN', 'Session expired. Please log in again.');
       }
 
@@ -789,6 +845,167 @@ router.patch('/me/preferences', requireAuth, validateBody(preferencesSchema), as
       );
     }
     res.json({ ok: true, lang: lang ?? null });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** GET /api/v1/invites/:code/preview (B8 / AU-4: public, NO PII — only org name & role) */
+router.get('/invites/:code/preview', authRateLimit, async (req, res, next) => {
+  try {
+    const code = String(req.params.code ?? '').trim().toUpperCase();
+    if (code.length < 4 || code.length > 12) {
+      throw AppError.notFound('INVALID_INVITE', 'Invalid invite code.');
+    }
+    const db = getDb();
+    const r = await db.query<{ org_name: string; role: UserRole; expires_at: string; accepted_at: string | null; revoked_at: string | null }>(
+      `select o.name as org_name, i.role, i.expires_at, i.accepted_at, i.revoked_at
+       from invitations i
+       join organizations o on o.id = i.org_id
+       where upper(i.code) = $1`,
+      [code]
+    );
+    const inv = r.rows[0];
+    if (!inv || inv.revoked_at || inv.accepted_at || new Date(inv.expires_at).getTime() < Date.now()) {
+      throw AppError.notFound('INVALID_INVITE', 'Invite code is invalid or expired.');
+    }
+    res.json({ org_name: inv.org_name, role: inv.role, expires_at: inv.expires_at });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** POST /api/v1/auth/recovery-codes/generate (B1: 10 one-time scrypt-hashed recovery codes, NO OTP) */
+router.post('/auth/recovery-codes/generate', requireAuth, async (req, res, next) => {
+  try {
+    const db = getDb();
+    await ensureRecoveryTables(db);
+    const codes: string[] = [];
+    for (let i = 0; i < 10; i++) {
+      codes.push(generateRecoveryCode());
+    }
+    await db.transaction(async (tx) => {
+      await tx.query(`delete from recovery_codes where user_id = $1`, [req.auth!.userId]);
+      for (const code of codes) {
+        await tx.query(
+          `insert into recovery_codes (id, user_id, code_hash) values ($1, $2, $3)`,
+          [newId(), req.auth!.userId, hashPassword(code.replace(/-/g, '').toUpperCase())]
+        );
+      }
+    });
+    res.status(201).json({ codes, count: codes.length });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** POST /api/v1/auth/reset-with-code (B1: NO OTP reset via recovery code OR owner-issued code; 5-try 15-min lockout!) */
+router.post('/auth/reset-with-code', authRateLimit, validateBody(resetWithCodeSchema), async (req, res, next) => {
+  try {
+    const b = req.body as z.infer<typeof resetWithCodeSchema>;
+    const normalizedCode = b.code.replace(/-/g, '').toUpperCase();
+    const isEmail = b.identifier.includes('@');
+    const lookup = isEmail ? b.identifier.toLowerCase() : normalizeIndianPhone(b.identifier);
+    const db = getDb();
+    await ensureRecoveryTables(db);
+
+    const userRes = await db.query<{
+      id: string;
+      failed_login_count: number;
+      locked_until: string | null;
+    }>(
+      isEmail
+        ? `select id, failed_login_count, locked_until from users where lower(email) = $1 and deleted_at is null`
+        : `select id, failed_login_count, locked_until from users where phone_e164 = $1 and deleted_at is null`,
+      [lookup]
+    );
+    const user = userRes.rows[0];
+    if (!user) {
+      throw AppError.unauthorized('INVALID_RECOVERY_CODE', 'Account or recovery code is invalid.');
+    }
+    if (user.locked_until && new Date(user.locked_until).getTime() > Date.now()) {
+      throw AppError.tooManyRequests('ACCOUNT_LOCKED', 'Too many wrong attempts. Try again after 15 minutes.');
+    }
+
+    // Check unused recovery codes
+    const rcRes = await db.query<{ id: string; code_hash: string }>(
+      `select id, code_hash from recovery_codes where user_id = $1 and used_at is null`,
+      [user.id]
+    );
+    let matched: { table: 'recovery_codes' | 'password_resets'; id: string } | null = null;
+    for (const row of rcRes.rows) {
+      if (verifyPassword(normalizedCode, row.code_hash)) {
+        matched = { table: 'recovery_codes', id: row.id };
+        break;
+      }
+    }
+    if (!matched) {
+      const prRes = await db.query<{ id: string; code_hash: string }>(
+        `select id, code_hash from password_resets where user_id = $1 and used_at is null and expires_at > now()`,
+        [user.id]
+      );
+      for (const row of prRes.rows) {
+        if (verifyPassword(normalizedCode, row.code_hash)) {
+          matched = { table: 'password_resets', id: row.id };
+          break;
+        }
+      }
+    }
+
+    if (!matched) {
+      const fails = Number(user.failed_login_count ?? 0) + 1;
+      const lock = fails >= 5 ? new Date(Date.now() + 15 * 60 * 1000).toISOString() : null;
+      await db.query(
+        `update users set failed_login_count = $1, locked_until = $2 where id = $3`,
+        [fails >= 5 ? 0 : fails, lock, user.id]
+      );
+      throw AppError.unauthorized('INVALID_RECOVERY_CODE', 'Invalid or already used recovery code.');
+    }
+
+    const newHash = hashPassword(b.new_password);
+    await db.transaction(async (tx) => {
+      await tx.query(`update ${matched!.table} set used_at = now() where id = $1`, [matched!.id]);
+      await tx.query(
+        `update users set password_hash = $1, failed_login_count = 0, locked_until = null, updated_at = now() where id = $2`,
+        [newHash, user.id]
+      );
+      // Revoke ALL active sessions after password reset!
+      await tx.query(`update refresh_tokens set revoked_at = now() where user_id = $1 and revoked_at is null`, [user.id]);
+    });
+
+    res.json({ ok: true, message: 'Password updated. All previous sessions were signed out.' });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** POST /api/v1/auth/change-password (MO-4: change password while logged in) */
+router.post('/auth/change-password', requireAuth, validateBody(changePasswordSchema), async (req, res, next) => {
+  try {
+    const b = req.body as z.infer<typeof changePasswordSchema>;
+    const db = getDb();
+    const uRes = await db.query<{ password_hash: string | null }>(
+      `select password_hash from users where id = $1 and deleted_at is null`,
+      [req.auth!.userId]
+    );
+    const curHash = uRes.rows[0]?.password_hash;
+    if (!curHash || !verifyPassword(b.current_password, curHash)) {
+      throw AppError.unauthorized('WRONG_PASSWORD', 'Current password is incorrect.');
+    }
+    await db.transaction(async (tx) => {
+      await tx.query(`update users set password_hash = $1, updated_at = now() where id = $2`, [
+        hashPassword(b.new_password),
+        req.auth!.userId,
+      ]);
+      // Revoke other device sessions
+      if (req.auth!.deviceId) {
+        await tx.query(
+          `update refresh_tokens set revoked_at = now() where user_id = $1 and device_id <> $2 and revoked_at is null`,
+          [req.auth!.userId, req.auth!.deviceId]
+        );
+      }
+    });
+    res.json({ ok: true });
   } catch (err) {
     next(err);
   }

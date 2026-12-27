@@ -849,6 +849,51 @@ var require_routes = __commonJS({
     var appPinSchema = zod_1.z.object({
       pin: zod_1.z.string().trim().regex(/^\d{4}$/, "m-PIN must be exactly 4 digits")
     });
+    var preferencesSchema = zod_1.z.object({
+      lang: zod_1.z.enum(["hi", "en", "hinglish"]).optional()
+    });
+    var resetWithCodeSchema = zod_1.z.object({
+      identifier: zod_1.z.string().trim().min(3),
+      code: zod_1.z.string().trim().min(6).max(20),
+      new_password: zod_1.z.string().min(6, "Password must be at least 6 characters").max(128)
+    });
+    var changePasswordSchema = zod_1.z.object({
+      current_password: zod_1.z.string().min(1),
+      new_password: zod_1.z.string().min(6, "Password must be at least 6 characters").max(128)
+    });
+    var recoveryTablesReady = false;
+    async function ensureRecoveryTables(db) {
+      if (recoveryTablesReady)
+        return;
+      await db.exec(`
+    create table if not exists recovery_codes (
+      id uuid primary key,
+      user_id uuid not null references users(id) on delete cascade,
+      code_hash text not null,
+      used_at timestamptz,
+      created_at timestamptz not null default now()
+    );
+    create table if not exists password_resets (
+      id uuid primary key,
+      user_id uuid not null references users(id) on delete cascade,
+      code_hash text not null,
+      expires_at timestamptz not null,
+      created_by uuid references users(id),
+      used_at timestamptz,
+      created_at timestamptz not null default now()
+    );
+  `);
+      recoveryTablesReady = true;
+    }
+    function generateRecoveryCode() {
+      const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+      const bytes = (0, crypto_1.generateOpaqueToken)(12);
+      let out = "";
+      for (let i = 0; i < 8; i++) {
+        out += alphabet[bytes.charCodeAt(i % bytes.length) % alphabet.length];
+      }
+      return `${out.slice(0, 4)}-${out.slice(4, 8)}`;
+    }
     async function seedDefaultWorkTypes(tx, orgId, userId) {
       const defaults = [
         { name: "Plaster", name_hi: "\u092A\u094D\u0932\u093E\u0938\u094D\u091F\u0930", unit: "sq ft", rate: 2200 },
@@ -1151,7 +1196,14 @@ var require_routes = __commonJS({
           const tokRes = await tx.query(`select id, user_id, org_id, device_id, expires_at, revoked_at
          from refresh_tokens where token_hash = $1`, [tokenHash]);
           const tok = tokRes.rows[0];
-          if (!tok || tok.revoked_at || new Date(tok.expires_at).getTime() < Date.now()) {
+          if (!tok) {
+            throw errors_1.AppError.unauthorized("INVALID_REFRESH_TOKEN", "Session expired. Please log in again.");
+          }
+          if (tok.revoked_at) {
+            await tx.query(`update refresh_tokens set revoked_at = now() where user_id = $1 and revoked_at is null`, [tok.user_id]);
+            throw errors_1.AppError.unauthorized("REFRESH_TOKEN_REUSED", "Security warning: session revoked. Please log in again.");
+          }
+          if (new Date(tok.expires_at).getTime() < Date.now()) {
             throw errors_1.AppError.unauthorized("INVALID_REFRESH_TOKEN", "Session expired. Please log in again.");
           }
           const memRes = await tx.query(`select role, status from memberships
@@ -1267,6 +1319,130 @@ var require_routes = __commonJS({
         const db = (0, client_1.getDb)();
         await db.query(`update users set app_pin_hash = null, updated_at = now() where id = $1 and deleted_at is null`, [req.auth.userId]);
         res.json({ ok: true, has_app_pin: false });
+      } catch (err) {
+        next(err);
+      }
+    });
+    router.patch("/me/preferences", auth_1.requireAuth, (0, validate_1.validateBody)(preferencesSchema), async (req, res, next) => {
+      try {
+        const { lang } = req.body;
+        const db = (0, client_1.getDb)();
+        if (lang) {
+          await db.query(`update users set preferred_language = $1, updated_at = now() where id = $2 and deleted_at is null`, [lang, req.auth.userId]);
+        }
+        res.json({ ok: true, lang: lang ?? null });
+      } catch (err) {
+        next(err);
+      }
+    });
+    router.get("/invites/:code/preview", authRateLimit, async (req, res, next) => {
+      try {
+        const code = String(req.params.code ?? "").trim().toUpperCase();
+        if (code.length < 4 || code.length > 12) {
+          throw errors_1.AppError.notFound("INVALID_INVITE", "Invalid invite code.");
+        }
+        const db = (0, client_1.getDb)();
+        const r = await db.query(`select o.name as org_name, i.role, i.expires_at, i.accepted_at, i.revoked_at
+       from invitations i
+       join organizations o on o.id = i.org_id
+       where upper(i.code) = $1`, [code]);
+        const inv = r.rows[0];
+        if (!inv || inv.revoked_at || inv.accepted_at || new Date(inv.expires_at).getTime() < Date.now()) {
+          throw errors_1.AppError.notFound("INVALID_INVITE", "Invite code is invalid or expired.");
+        }
+        res.json({ org_name: inv.org_name, role: inv.role, expires_at: inv.expires_at });
+      } catch (err) {
+        next(err);
+      }
+    });
+    router.post("/auth/recovery-codes/generate", auth_1.requireAuth, async (req, res, next) => {
+      try {
+        const db = (0, client_1.getDb)();
+        await ensureRecoveryTables(db);
+        const codes = [];
+        for (let i = 0; i < 10; i++) {
+          codes.push(generateRecoveryCode());
+        }
+        await db.transaction(async (tx) => {
+          await tx.query(`delete from recovery_codes where user_id = $1`, [req.auth.userId]);
+          for (const code of codes) {
+            await tx.query(`insert into recovery_codes (id, user_id, code_hash) values ($1, $2, $3)`, [(0, crypto_1.newId)(), req.auth.userId, (0, crypto_1.hashPassword)(code.replace(/-/g, "").toUpperCase())]);
+          }
+        });
+        res.status(201).json({ codes, count: codes.length });
+      } catch (err) {
+        next(err);
+      }
+    });
+    router.post("/auth/reset-with-code", authRateLimit, (0, validate_1.validateBody)(resetWithCodeSchema), async (req, res, next) => {
+      try {
+        const b = req.body;
+        const normalizedCode = b.code.replace(/-/g, "").toUpperCase();
+        const isEmail = b.identifier.includes("@");
+        const lookup = isEmail ? b.identifier.toLowerCase() : (0, phone_1.normalizeIndianPhone)(b.identifier);
+        const db = (0, client_1.getDb)();
+        await ensureRecoveryTables(db);
+        const userRes = await db.query(isEmail ? `select id, failed_login_count, locked_until from users where lower(email) = $1 and deleted_at is null` : `select id, failed_login_count, locked_until from users where phone_e164 = $1 and deleted_at is null`, [lookup]);
+        const user = userRes.rows[0];
+        if (!user) {
+          throw errors_1.AppError.unauthorized("INVALID_RECOVERY_CODE", "Account or recovery code is invalid.");
+        }
+        if (user.locked_until && new Date(user.locked_until).getTime() > Date.now()) {
+          throw errors_1.AppError.tooManyRequests("ACCOUNT_LOCKED", "Too many wrong attempts. Try again after 15 minutes.");
+        }
+        const rcRes = await db.query(`select id, code_hash from recovery_codes where user_id = $1 and used_at is null`, [user.id]);
+        let matched = null;
+        for (const row of rcRes.rows) {
+          if ((0, crypto_1.verifyPassword)(normalizedCode, row.code_hash)) {
+            matched = { table: "recovery_codes", id: row.id };
+            break;
+          }
+        }
+        if (!matched) {
+          const prRes = await db.query(`select id, code_hash from password_resets where user_id = $1 and used_at is null and expires_at > now()`, [user.id]);
+          for (const row of prRes.rows) {
+            if ((0, crypto_1.verifyPassword)(normalizedCode, row.code_hash)) {
+              matched = { table: "password_resets", id: row.id };
+              break;
+            }
+          }
+        }
+        if (!matched) {
+          const fails = Number(user.failed_login_count ?? 0) + 1;
+          const lock = fails >= 5 ? new Date(Date.now() + 15 * 60 * 1e3).toISOString() : null;
+          await db.query(`update users set failed_login_count = $1, locked_until = $2 where id = $3`, [fails >= 5 ? 0 : fails, lock, user.id]);
+          throw errors_1.AppError.unauthorized("INVALID_RECOVERY_CODE", "Invalid or already used recovery code.");
+        }
+        const newHash = (0, crypto_1.hashPassword)(b.new_password);
+        await db.transaction(async (tx) => {
+          await tx.query(`update ${matched.table} set used_at = now() where id = $1`, [matched.id]);
+          await tx.query(`update users set password_hash = $1, failed_login_count = 0, locked_until = null, updated_at = now() where id = $2`, [newHash, user.id]);
+          await tx.query(`update refresh_tokens set revoked_at = now() where user_id = $1 and revoked_at is null`, [user.id]);
+        });
+        res.json({ ok: true, message: "Password updated. All previous sessions were signed out." });
+      } catch (err) {
+        next(err);
+      }
+    });
+    router.post("/auth/change-password", auth_1.requireAuth, (0, validate_1.validateBody)(changePasswordSchema), async (req, res, next) => {
+      try {
+        const b = req.body;
+        const db = (0, client_1.getDb)();
+        const uRes = await db.query(`select password_hash from users where id = $1 and deleted_at is null`, [req.auth.userId]);
+        const curHash = uRes.rows[0]?.password_hash;
+        if (!curHash || !(0, crypto_1.verifyPassword)(b.current_password, curHash)) {
+          throw errors_1.AppError.unauthorized("WRONG_PASSWORD", "Current password is incorrect.");
+        }
+        await db.transaction(async (tx) => {
+          await tx.query(`update users set password_hash = $1, updated_at = now() where id = $2`, [
+            (0, crypto_1.hashPassword)(b.new_password),
+            req.auth.userId
+          ]);
+          if (req.auth.deviceId) {
+            await tx.query(`update refresh_tokens set revoked_at = now() where user_id = $1 and device_id <> $2 and revoked_at is null`, [req.auth.userId, req.auth.deviceId]);
+          }
+        });
+        res.json({ ok: true });
       } catch (err) {
         next(err);
       }
@@ -2129,10 +2305,25 @@ var require_routes4 = __commonJS({
             where ws.worker_id = w.id and ws.deleted_at is null
           )`);
           }
+          const refDate = typeof req.query.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date) ? req.query.date : (0, dates_1.todayIST)();
+          const monthStart = `${refDate.slice(0, 7)}-01`;
+          const monthDaysIn = new Date(Date.UTC(Number(refDate.slice(0, 4)), Number(refDate.slice(5, 7)), 0)).getUTCDate();
+          const monthEnd = `${refDate.slice(0, 7)}-${String(monthDaysIn).padStart(2, "0")}`;
+          params.push(monthStart, monthEnd);
+          const msIdx = params.length - 1;
+          const meIdx = params.length;
           const r = await tx.query(`select w.id, w.name, w.phone_e164, w.category, w.gang_id, w.joined_on::text as joined_on,
                 w.left_on::text as left_on, w.photo_file_id, w.status, w.id_type, w.id_last4,
                 w.upi_id, w.ifsc, w.notes, w.rev, w.created_at, w.updated_at,
                 coalesce(wb.balance_paise, 0)::bigint as balance_paise,
+                (select coalesce(sum(a.units), 0) from attendance a
+                 where a.worker_id = w.id and a.org_id = w.org_id and a.work_date between $${msIdx}::date and $${meIdx}::date and a.deleted_at is null) as month_days,
+                (select coalesce(sum(a.earned_paise), 0)::bigint from attendance a
+                 where a.worker_id = w.id and a.org_id = w.org_id and a.work_date between $${msIdx}::date and $${meIdx}::date and a.deleted_at is null) as month_att_paise,
+                (select coalesce(sum(l.amount_paise), 0)::bigint from work_logs l
+                 where l.worker_id = w.id and l.org_id = w.org_id and l.counts_for_pay and l.work_date between $${msIdx}::date and $${meIdx}::date and l.deleted_at is null) as month_piece_paise,
+                (select max(t.txn_date)::text from transactions t
+                 where t.worker_id = w.id and t.org_id = w.org_id and t.type in ('payment', 'advance') and t.deleted_at is null) as last_payment_at,
                 (select rh.amount_paise from rate_history rh
                  where rh.worker_id = w.id and rh.deleted_at is null
                  order by rh.effective_from desc, rh.created_at desc limit 1)::bigint as current_rate_paise,
@@ -2146,6 +2337,9 @@ var require_routes4 = __commonJS({
           let rows = r.rows.map((row) => ({
             ...row,
             balance_paise: canSeeMoney ? Number(row.balance_paise ?? 0) : null,
+            month_days: Number(Number(row.month_days ?? 0).toFixed(2)),
+            month_earned_paise: canSeeMoney ? Number(row.month_att_paise ?? 0) + Number(row.month_piece_paise ?? 0) : null,
+            last_payment_at: row.last_payment_at ?? null,
             current_rate_paise: canSeeMoney && row.current_rate_paise != null ? Number(row.current_rate_paise) : null
           }));
           if (canSeeMoney && balanceFilter === "owed") {
@@ -2606,6 +2800,7 @@ var require_engine = __commonJS({
     exports2.calculateMonthlyStaffEarnings = calculateMonthlyStaffEarnings;
     exports2.calculatePieceWorkEarnings = calculatePieceWorkEarnings;
     exports2.getDefaultTxnDirection = getDefaultTxnDirection;
+    exports2.summarizeWorkerPeriod = summarizeWorkerPeriod;
     exports2.calculateLedgerBalance = calculateLedgerBalance;
     exports2.formatINRPaise = formatINRPaise;
     exports2.buildWhatsAppSummaryMessage = buildWhatsAppSummaryMessage;
@@ -2708,6 +2903,79 @@ var require_engine = __commonJS({
         case "reversal":
           throw new Error("Reversal direction must be copied as the opposite of the target transaction");
       }
+    }
+    function summarizeWorkerPeriod(input) {
+      const priorOpeningPaise = assertPaiseInt(input.openingPaise ?? 0, "openingPaise");
+      let attendanceEarnedPaise = 0;
+      let otEarnedPaise = 0;
+      for (const row of input.attendanceRows) {
+        const rowEarned = assertPaiseInt(row.earnedPaise, "attendance.earnedPaise");
+        attendanceEarnedPaise += rowEarned;
+        const otHrs = row.otHours ?? 0;
+        if (otHrs > 0 && row.dayRatePaise != null && row.dayRatePaise > 0) {
+          const mult = row.otMultiplier ?? 2;
+          const ot = roundHalfUp(otHrs * (row.dayRatePaise / 8) * mult);
+          otEarnedPaise += Math.min(ot, rowEarned);
+        }
+      }
+      const baseAttendancePaise = attendanceEarnedPaise - otEarnedPaise;
+      let pieceEarnedPaise = 0;
+      for (const p of input.pieceEarningsPaise ?? []) {
+        pieceEarnedPaise += assertPaiseInt(p, "pieceEarnedPaise");
+      }
+      const earnedPaise = attendanceEarnedPaise + pieceEarnedPaise;
+      let bonusPaise = 0;
+      let advancesPaise = 0;
+      let paidPaise = 0;
+      let deductionsPaise = 0;
+      let periodOpeningTxnPaise = 0;
+      let reversalsNetPaise = 0;
+      for (const txn of input.transactions) {
+        const amt = assertPaiseInt(txn.amountPaise, "transaction.amountPaise");
+        if (amt <= 0)
+          throw new Error("transaction.amountPaise must be > 0");
+        const signed = txn.direction === "credit" ? amt : -amt;
+        switch (txn.type) {
+          case "bonus":
+            bonusPaise += txn.direction === "credit" ? amt : -amt;
+            break;
+          case "advance":
+            advancesPaise += txn.direction === "debit" ? amt : -amt;
+            break;
+          case "payment":
+            paidPaise += txn.direction === "debit" ? amt : -amt;
+            break;
+          case "deduction":
+            deductionsPaise += txn.direction === "debit" ? amt : -amt;
+            break;
+          case "opening":
+            periodOpeningTxnPaise += signed;
+            break;
+          case "reversal":
+            reversalsNetPaise += signed;
+            break;
+        }
+      }
+      const adjustmentsPaise = periodOpeningTxnPaise + reversalsNetPaise;
+      const periodNetPaise = earnedPaise + bonusPaise + adjustmentsPaise - advancesPaise - paidPaise - deductionsPaise;
+      const payablePaise = priorOpeningPaise + periodNetPaise;
+      return {
+        openingPaise: priorOpeningPaise,
+        attendanceEarnedPaise,
+        baseAttendancePaise,
+        otEarnedPaise,
+        pieceEarnedPaise,
+        earnedPaise,
+        bonusPaise,
+        advancesPaise,
+        paidPaise,
+        deductionsPaise,
+        periodOpeningTxnPaise,
+        reversalsNetPaise,
+        adjustmentsPaise,
+        periodNetPaise,
+        payablePaise
+      };
     }
     function calculateLedgerBalance(input) {
       const openingPaise = assertPaiseInt(input.openingPaise ?? 0, "openingPaise");
@@ -3741,6 +4009,9 @@ var require_routes7 = __commonJS({
           if (orig.type === "reversal") {
             throw errors_1.AppError.unprocessable("CANNOT_REVERSE_REVERSAL", "Cannot reverse a reversal entry.");
           }
+          if (orig.type === "opening") {
+            throw errors_1.AppError.unprocessable("CANNOT_REVERSE_OPENING", "Opening balance entries cannot be reversed. Add an adjustment entry instead.");
+          }
           const already = await tx.query(`select 1 from transactions where reverses_txn_id = $1 and deleted_at is null`, [orig.id]);
           if (already.rows.length > 0) {
             throw errors_1.AppError.conflict("ALREADY_REVERSED", "This transaction has already been reversed.");
@@ -3928,6 +4199,18 @@ var require_routes8 = __commonJS({
       mark_all_paid: zod_1.z.boolean().default(false),
       mode: zod_1.z.enum(["cash", "upi", "bank", "cheque", "other"]).default("cash")
     });
+    var batchPaymentsSchema = zod_1.z.object({
+      payments: zod_1.z.array(zod_1.z.object({
+        worker_id: zod_1.z.string().uuid(),
+        amount_paise: zod_1.z.number().int().positive(),
+        mode: zod_1.z.enum(["cash", "upi", "bank", "cheque", "other"]).default("cash"),
+        txn_date: zod_1.z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+        note: zod_1.z.string().max(300).optional()
+      })).min(1)
+    });
+    var reopenSchema = zod_1.z.object({
+      reason: zod_1.z.string().trim().min(3, "Reason is required to reopen a closed settlement").max(300)
+    });
     async function computeSettlementPreview(tx, orgId, periodStart, periodEnd, siteId) {
       if (periodEnd < periodStart) {
         throw errors_1.AppError.badRequest("INVALID_PERIOD", "period_end must be on or after period_start.");
@@ -3956,9 +4239,9 @@ var require_routes8 = __commonJS({
        where org_id = $1 and worker_id = $2 and counts_for_pay and work_date between $3::date and $4::date and deleted_at is null`, [orgId, w.id, periodStart, periodEnd]);
         const curTxn = await tx.query(`select type, direction, amount_paise from transactions
        where org_id = $1 and worker_id = $2 and txn_date between $3::date and $4::date and deleted_at is null`, [orgId, w.id, periodStart, periodEnd]);
-        const calc = (0, engine_1.calculateLedgerBalance)({
+        const summary = (0, engine_1.summarizeWorkerPeriod)({
           openingPaise,
-          attendanceEarningsPaise: curAtt.rows.map((x) => Number(x.earned_paise)),
+          attendanceRows: curAtt.rows.map((x) => ({ earnedPaise: Number(x.earned_paise) })),
           pieceEarningsPaise: curPiece.rows.map((x) => Number(x.amount_paise)),
           transactions: curTxn.rows.map((x) => ({
             type: x.type,
@@ -3966,18 +4249,23 @@ var require_routes8 = __commonJS({
             amountPaise: Number(x.amount_paise)
           }))
         });
-        totalPayablePaise += calc.balancePaise;
+        totalPayablePaise += summary.payablePaise;
         lines.push({
           worker_id: w.id,
           worker_name: w.name,
           category: w.category,
-          opening_paise: calc.openingPaise,
-          earned_paise: calc.earnedPaise,
-          bonus_paise: calc.bonusPaise,
-          advances_paise: calc.advancesPaise,
-          payments_paise: calc.paymentsPaise,
-          deductions_paise: calc.deductionsPaise,
-          payable_paise: calc.balancePaise
+          opening_paise: summary.openingPaise + summary.periodOpeningTxnPaise,
+          prior_opening_paise: summary.openingPaise,
+          period_opening_txn_paise: summary.periodOpeningTxnPaise,
+          attendance_earned_paise: summary.attendanceEarnedPaise,
+          piece_earned_paise: summary.pieceEarnedPaise,
+          earned_paise: summary.earnedPaise,
+          bonus_paise: summary.bonusPaise,
+          advances_paise: summary.advancesPaise,
+          payments_paise: summary.paidPaise,
+          deductions_paise: summary.deductionsPaise,
+          reversals_net_paise: summary.reversalsNetPaise,
+          payable_paise: summary.payablePaise
         });
       }
       return {
@@ -4113,6 +4401,101 @@ var require_routes8 = __commonJS({
         next(err);
       }
     });
+    router.post("/settlements/:id/payments", (0, validate_1.validateBody)(batchPaymentsSchema), async (req, res, next) => {
+      try {
+        const b = req.body;
+        const data = await (0, context_1.withOrgTransaction)(req.auth.orgId, async (tx) => {
+          const sRes = await tx.query(`select id, period_start::text as period_start, period_end::text as period_end, status
+         from settlements where id = $1 and org_id = $2 and deleted_at is null`, [req.params.id, req.auth.orgId]);
+          const settlement = sRes.rows[0];
+          if (!settlement)
+            throw errors_1.AppError.notFound("SETTLEMENT_NOT_FOUND", "Settlement not found");
+          if (settlement.status === "closed") {
+            throw errors_1.AppError.conflict("ALREADY_CLOSED", "Reopen this settlement before adding batch payments.");
+          }
+          const created = [];
+          for (const p of b.payments) {
+            const txnId = (0, crypto_1.newId)();
+            const txnDate = p.txn_date ?? settlement.period_end;
+            const ins = await tx.query(`insert into transactions (
+             id, org_id, worker_id, txn_date, type, direction, amount_paise, mode, note, settlement_id, created_by, updated_by
+           ) values ($1, $2, $3, $4::date, 'payment', 'debit', $5, $6, $7, $8, $9, $9)
+           returning id, worker_id, txn_date::text as txn_date, type, direction, amount_paise, mode, note`, [
+              txnId,
+              req.auth.orgId,
+              p.worker_id,
+              txnDate,
+              p.amount_paise,
+              p.mode,
+              p.note ?? `Settlement payment (${settlement.period_start} to ${settlement.period_end})`,
+              settlement.id,
+              req.auth.userId
+            ]);
+            await tx.query(`update settlement_lines
+           set paid_paise = paid_paise + $1
+           where settlement_id = $2 and worker_id = $3 and org_id = $4`, [p.amount_paise, settlement.id, p.worker_id, req.auth.orgId]);
+            await (0, context_1.recordChangeLog)(tx, {
+              orgId: req.auth.orgId,
+              entity: "transaction",
+              entityId: txnId,
+              action: "upsert",
+              rev: 1,
+              data: ins.rows[0]
+            });
+            created.push({ ...ins.rows[0], amount_paise: Number(ins.rows[0].amount_paise) });
+          }
+          await (0, context_1.recordAuditLog)(tx, {
+            orgId: req.auth.orgId,
+            actorUserId: req.auth.userId,
+            entity: "settlement",
+            entityId: settlement.id,
+            action: "update",
+            reason: "batch_payments",
+            newValue: { count: created.length, total_paise: created.reduce((s, x) => s + x.amount_paise, 0) }
+          });
+          return { created, count: created.length };
+        });
+        res.status(201).json(data);
+      } catch (err) {
+        next(err);
+      }
+    });
+    router.post("/settlements/:id/reopen", (0, auth_1.requirePermission)("canEditLockedEntries"), (0, validate_1.validateBody)(reopenSchema), async (req, res, next) => {
+      try {
+        const { reason } = req.body;
+        const data = await (0, context_1.withOrgTransaction)(req.auth.orgId, async (tx) => {
+          const sRes = await tx.query(`select id, status from settlements where id = $1 and org_id = $2 and deleted_at is null`, [req.params.id, req.auth.orgId]);
+          const settlement = sRes.rows[0];
+          if (!settlement)
+            throw errors_1.AppError.notFound("SETTLEMENT_NOT_FOUND", "Settlement not found");
+          if (settlement.status !== "closed") {
+            throw errors_1.AppError.conflict("NOT_CLOSED", "Settlement is already open.");
+          }
+          const attUnlock = await tx.query(`update attendance set state = 'open', settlement_id = null, rev = rev + 1, updated_at = now()
+           where org_id = $1 and settlement_id = $2 and deleted_at is null`, [req.auth.orgId, settlement.id]);
+          await tx.query(`update transactions set settlement_id = null
+           where org_id = $1 and settlement_id = $2 and deleted_at is null`, [req.auth.orgId, settlement.id]);
+          await tx.query(`update work_logs set settlement_id = null
+           where org_id = $1 and settlement_id = $2 and deleted_at is null`, [req.auth.orgId, settlement.id]);
+          const opened = await tx.query(`update settlements set status = 'open', closed_by = null, closed_at = null, rev = rev + 1, updated_at = now()
+           where id = $1 and org_id = $2
+           returning id, period_start::text as period_start, period_end::text as period_end, status`, [settlement.id, req.auth.orgId]);
+          await (0, context_1.recordAuditLog)(tx, {
+            orgId: req.auth.orgId,
+            actorUserId: req.auth.userId,
+            entity: "settlement",
+            entityId: settlement.id,
+            action: "update",
+            reason: `reopen: ${reason}`,
+            newValue: { unlocked_attendance_rows: attUnlock.rowCount }
+          });
+          return { settlement: opened.rows[0], unlocked_attendance_rows: attUnlock.rowCount };
+        });
+        res.json(data);
+      } catch (err) {
+        next(err);
+      }
+    });
     router.get("/settlements", async (req, res, next) => {
       try {
         const rows = await (0, context_1.withOrgTransaction)(req.auth.orgId, async (tx) => {
@@ -4203,6 +4586,73 @@ var require_routes9 = __commonJS({
     });
     var receiptSchema = zod_1.z.object({
       transaction_id: zod_1.z.string().uuid()
+    });
+    router.get("/sites/:id/overview", async (req, res, next) => {
+      try {
+        const siteId = req.params.id;
+        const dateStr = typeof req.query.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date) ? req.query.date : (0, dates_1.todayIST)();
+        const monthStart = `${dateStr.slice(0, 7)}-01`;
+        const canSeeMoney = req.auth.permissions.canViewRatesAndBalances;
+        const overview = await (0, context_1.withOrgTransaction)(req.auth.orgId, async (tx) => {
+          const siteCheck = await tx.query(`select id, name from sites where id = $1 and org_id = $2 and deleted_at is null`, [siteId, req.auth.orgId]);
+          if (!siteCheck.rows[0])
+            throw errors_1.AppError.notFound("SITE_NOT_FOUND", "Site not found");
+          const totalWorkersRes = await tx.query(`select count(*)::int as c from workers w
+         where w.org_id = $1 and w.status = 'active' and w.deleted_at is null
+           and exists (select 1 from worker_sites ws where ws.worker_id = w.id and ws.site_id = $2 and ws.deleted_at is null)`, [req.auth.orgId, siteId]);
+          const totalWorkers = Number(totalWorkersRes.rows[0]?.c ?? 0);
+          const attRes = await tx.query(`select
+           count(*) filter (where units > 0)::int as present,
+           count(*) filter (where units = 0)::int as absent,
+           count(*)::int as marked,
+           coalesce(sum(units), 0) as units,
+           coalesce(sum(earned_paise), 0)::bigint as cost
+         from attendance
+         where org_id = $1 and site_id = $2 and work_date = $3::date and deleted_at is null`, [req.auth.orgId, siteId, dateStr]);
+          const balRes = await tx.query(`select
+           coalesce(sum(case when wb.balance_paise > 0 then wb.balance_paise else 0 end), 0)::bigint as due_total,
+           count(*) filter (where wb.balance_paise > 0)::int as due_count,
+           coalesce(sum(case when wb.balance_paise < 0 then abs(wb.balance_paise) else 0 end), 0)::bigint as adv_total
+         from worker_balance wb
+         join workers w on w.id = wb.worker_id
+         where wb.org_id = $1 and w.status = 'active' and w.deleted_at is null
+           and exists (select 1 from worker_sites ws where ws.worker_id = w.id and ws.site_id = $2 and ws.deleted_at is null)`, [req.auth.orgId, siteId]);
+          const paidMonthRes = await tx.query(`select coalesce(sum(amount_paise), 0)::bigint as s from transactions
+         where org_id = $1 and site_id = $2 and type in ('payment', 'advance') and direction = 'debit'
+           and txn_date between $3::date and $4::date and deleted_at is null`, [req.auth.orgId, siteId, monthStart, dateStr]);
+          const topDueRes = canSeeMoney ? await tx.query(`select w.id, w.name, w.category, w.phone_e164, wb.balance_paise
+             from worker_balance wb
+             join workers w on w.id = wb.worker_id
+             where wb.org_id = $1 and wb.balance_paise > 0 and w.status = 'active' and w.deleted_at is null
+               and exists (select 1 from worker_sites ws where ws.worker_id = w.id and ws.site_id = $2 and ws.deleted_at is null)
+             order by wb.balance_paise desc
+             limit 8`, [req.auth.orgId, siteId]) : { rows: [] };
+          const present = Number(attRes.rows[0]?.present ?? 0);
+          const absent = Number(attRes.rows[0]?.absent ?? 0);
+          const marked = Number(attRes.rows[0]?.marked ?? 0);
+          return {
+            site: siteCheck.rows[0],
+            date: dateStr,
+            today: {
+              present,
+              absent,
+              pending: Math.max(0, totalWorkers - marked),
+              total: totalWorkers,
+              units: Number(Number(attRes.rows[0]?.units ?? 0).toFixed(2)),
+              cost_paise: canSeeMoney ? Number(attRes.rows[0]?.cost ?? 0) : null
+            },
+            due_total_paise: canSeeMoney ? Number(balRes.rows[0]?.due_total ?? 0) : null,
+            due_count: Number(balRes.rows[0]?.due_count ?? 0),
+            advance_excess_paise: canSeeMoney ? Number(balRes.rows[0]?.adv_total ?? 0) : null,
+            month_paid_paise: canSeeMoney ? Number(paidMonthRes.rows[0]?.s ?? 0) : null,
+            top_due: topDueRes.rows.map((r) => ({ ...r, balance_paise: Number(r.balance_paise) }))
+          };
+        });
+        res.setHeader("Cache-Control", "private, max-age=30");
+        res.json(overview);
+      } catch (err) {
+        next(err);
+      }
     });
     router.get("/dashboard/summary", async (req, res, next) => {
       try {
@@ -4296,9 +4746,13 @@ var require_routes9 = __commonJS({
            from transactions
            where org_id = $1 and worker_id = $2 and txn_date between $3::date and $4::date and deleted_at is null
            order by txn_date asc, created_at asc`, [req.auth.orgId, worker.id, b.period_start, b.period_end]);
-          const calc = (0, engine_1.calculateLedgerBalance)({
+          const summary = (0, engine_1.summarizeWorkerPeriod)({
             openingPaise,
-            attendanceEarningsPaise: att.rows.map((a) => Number(a.earned_paise)),
+            attendanceRows: att.rows.map((a) => ({
+              earnedPaise: Number(a.earned_paise),
+              otHours: Number(a.ot_hours ?? 0),
+              dayRatePaise: Number(a.day_rate_paise ?? 0)
+            })),
             pieceEarningsPaise: work.rows.filter((w) => w.counts_for_pay).map((w) => Number(w.amount_paise)),
             transactions: txns.rows.map((t) => ({
               type: t.type,
@@ -4312,13 +4766,13 @@ var require_routes9 = __commonJS({
             workerName: worker.name,
             periodLabel,
             totalUnits,
-            openingPaise: calc.openingPaise,
-            earnedPaise: calc.earnedPaise,
-            bonusPaise: calc.bonusPaise,
-            advancesPaise: calc.advancesPaise,
-            paymentsPaise: calc.paymentsPaise,
-            deductionsPaise: calc.deductionsPaise,
-            balancePaise: calc.balancePaise
+            openingPaise: summary.openingPaise + summary.periodOpeningTxnPaise,
+            earnedPaise: summary.earnedPaise,
+            bonusPaise: summary.bonusPaise,
+            advancesPaise: summary.advancesPaise,
+            paymentsPaise: summary.paidPaise,
+            deductionsPaise: summary.deductionsPaise,
+            balancePaise: summary.payablePaise
           });
           const payload = {
             business_name: orgRes.rows[0]?.name ?? "HazriBook",
@@ -4326,7 +4780,22 @@ var require_routes9 = __commonJS({
             period_start: b.period_start,
             period_end: b.period_end,
             totals: {
-              ...calc,
+              openingPaise: summary.openingPaise + summary.periodOpeningTxnPaise,
+              priorOpeningPaise: summary.openingPaise,
+              periodOpeningTxnPaise: summary.periodOpeningTxnPaise,
+              attendanceEarnedPaise: summary.attendanceEarnedPaise,
+              baseAttendancePaise: summary.baseAttendancePaise,
+              otEarnedPaise: summary.otEarnedPaise,
+              pieceEarnedPaise: summary.pieceEarnedPaise,
+              earnedPaise: summary.earnedPaise,
+              bonusPaise: summary.bonusPaise,
+              advancesPaise: summary.advancesPaise,
+              paymentsPaise: summary.paidPaise,
+              deductionsPaise: summary.deductionsPaise,
+              reversalsNetPaise: summary.reversalsNetPaise,
+              adjustmentsPaise: summary.adjustmentsPaise,
+              periodNetPaise: summary.periodNetPaise,
+              balancePaise: summary.payablePaise,
               days_worked: att.rows.filter((r) => Number(r.units) > 0).length,
               absent_days: att.rows.filter((r) => Number(r.units) === 0).length,
               total_units: totalUnits
@@ -4431,17 +4900,41 @@ var require_routes9 = __commonJS({
           const attMap = new Map(attRows.rows.map((r) => [r.worker_id, r]));
           const wlMap = new Map(wlRows.rows.map((r) => [r.worker_id, r]));
           const txnMap = new Map(txnRows.rows.map((r) => [r.worker_id, r]));
+          const attListRows = await tx.query(`select a.worker_id, a.earned_paise, a.ot_hours, a.day_rate_paise
+           from attendance a
+           where a.org_id = $1 and a.work_date between $2::date and $3::date and a.deleted_at is null ${attSiteFilter}`, attParams);
+          const wlListRows = await tx.query(`select l.worker_id, l.amount_paise
+           from work_logs l
+           where l.org_id = $1 and l.counts_for_pay and l.work_date between $2::date and $3::date and l.deleted_at is null ${wlSiteFilter}`, attParams);
+          const txnListRows = await tx.query(`select t.worker_id, t.type, t.direction, t.amount_paise
+           from transactions t
+           where t.org_id = $1 and t.txn_date between $2::date and $3::date and t.deleted_at is null ${txnSiteFilter}`, attParams);
+          const attByW = /* @__PURE__ */ new Map();
+          for (const r of attListRows.rows) {
+            const list = attByW.get(r.worker_id) ?? [];
+            list.push({ earnedPaise: Number(r.earned_paise), otHours: Number(r.ot_hours ?? 0), dayRatePaise: Number(r.day_rate_paise ?? 0) });
+            attByW.set(r.worker_id, list);
+          }
+          const wlByW = /* @__PURE__ */ new Map();
+          for (const r of wlListRows.rows) {
+            const list = wlByW.get(r.worker_id) ?? [];
+            list.push(Number(r.amount_paise));
+            wlByW.set(r.worker_id, list);
+          }
+          const txnByW = /* @__PURE__ */ new Map();
+          for (const r of txnListRows.rows) {
+            const list = txnByW.get(r.worker_id) ?? [];
+            list.push({ type: r.type, direction: r.direction, amountPaise: Number(r.amount_paise) });
+            txnByW.set(r.worker_id, list);
+          }
           const workers = wRows.rows.map((w) => {
             const a = attMap.get(w.id);
-            const wl = wlMap.get(w.id);
-            const txr = txnMap.get(w.id);
-            const attEarned = Number(a?.earned_paise ?? 0);
-            const pieceEarned = Number(wl?.piece_earned_paise ?? 0);
-            const bonus = Number(txr?.bonus_paise ?? 0);
-            const advances = Number(txr?.advances_paise ?? 0);
-            const payments = Number(txr?.payments_paise ?? 0);
-            const deductions = Number(txr?.deductions_paise ?? 0);
-            const txnNet = Number(txr?.txn_net_paise ?? 0);
+            const s = (0, engine_1.summarizeWorkerPeriod)({
+              openingPaise: 0,
+              attendanceRows: attByW.get(w.id) ?? [],
+              pieceEarningsPaise: wlByW.get(w.id) ?? [],
+              transactions: txnByW.get(w.id) ?? []
+            });
             return {
               worker_id: w.id,
               worker_name: w.name,
@@ -4452,25 +4945,28 @@ var require_routes9 = __commonJS({
               half_days: Number(a?.half_days ?? 0),
               ot_hours: Number(a?.ot_hours ?? 0),
               total_units: Number(Number(a?.total_units ?? 0).toFixed(2)),
-              earned_paise: attEarned,
-              attendance_earned_paise: attEarned,
-              piece_earned_paise: pieceEarned,
-              bonus_paise: bonus,
-              advances_paise: advances,
-              payments_paise: payments,
-              deductions_paise: deductions,
-              net_paise: attEarned + pieceEarned + txnNet,
+              earned_paise: s.earnedPaise,
+              attendance_earned_paise: s.attendanceEarnedPaise,
+              piece_earned_paise: s.pieceEarnedPaise,
+              bonus_paise: s.bonusPaise,
+              advances_paise: s.advancesPaise,
+              payments_paise: s.paidPaise,
+              deductions_paise: s.deductionsPaise,
+              opening_adjustments_paise: s.adjustmentsPaise,
+              net_paise: s.periodNetPaise,
               current_balance_paise: Number(w.balance_paise ?? 0)
             };
           });
           const totalUnits = Number(workers.reduce((s, w) => s + w.total_units, 0).toFixed(2));
           const attEarnedTotal = workers.reduce((s, w) => s + w.attendance_earned_paise, 0);
           const pieceEarnedTotal = workers.reduce((s, w) => s + w.piece_earned_paise, 0);
+          const earnedTotal = attEarnedTotal + pieceEarnedTotal;
           const bonusTotal = workers.reduce((s, w) => s + w.bonus_paise, 0);
           const advancesTotal = workers.reduce((s, w) => s + w.advances_paise, 0);
           const paymentsTotal = workers.reduce((s, w) => s + w.payments_paise, 0);
           const deductionsTotal = workers.reduce((s, w) => s + w.deductions_paise, 0);
-          const totalCostPaise = attEarnedTotal + pieceEarnedTotal + bonusTotal;
+          const adjustmentsTotal = workers.reduce((s, w) => s + w.opening_adjustments_paise, 0);
+          const totalCostPaise = earnedTotal;
           const netPayablePaise = workers.reduce((s, w) => s + w.net_paise, 0);
           const dailyTotals = dailyRows.rows.map((d) => ({
             work_date: d.work_date,
@@ -4504,6 +5000,7 @@ var require_routes9 = __commonJS({
             payments_paise: paymentsTotal,
             deductions_paise: deductionsTotal,
             total_cost_paise: totalCostPaise,
+            opening_adjustments_paise: adjustmentsTotal,
             net_payable_paise: netPayablePaise,
             daily_totals: dailyTotals,
             workers
@@ -4537,59 +5034,76 @@ var require_routes9 = __commonJS({
             siteFilterTxn = "and site_id = $4";
           }
           const attRes = await tx.query(`select to_char(work_date, 'YYYY-MM') as ym,
-                  count(distinct work_date)::int as days_recorded,
-                  count(*) filter (where units > 0)::int as present_entries,
-                  coalesce(sum(units), 0) as total_units,
-                  coalesce(sum(earned_paise), 0)::bigint as earned_paise
+                  work_date::text as work_date,
+                  earned_paise,
+                  ot_hours,
+                  day_rate_paise,
+                  units
            from attendance
-           where org_id = $1 and work_date between $2::date and $3::date and deleted_at is null ${siteFilterAtt}
-           group by 1`, params);
-          const wlRes = await tx.query(`select to_char(work_date, 'YYYY-MM') as ym,
-                  coalesce(sum(case when counts_for_pay then amount_paise else 0 end), 0)::bigint as piece_paise
+           where org_id = $1 and work_date between $2::date and $3::date and deleted_at is null ${siteFilterAtt}`, params);
+          const wlRes = await tx.query(`select to_char(work_date, 'YYYY-MM') as ym, amount_paise
            from work_logs
-           where org_id = $1 and work_date between $2::date and $3::date and deleted_at is null ${siteFilterWl}
-           group by 1`, params);
-          const txnRes = await tx.query(`select to_char(txn_date, 'YYYY-MM') as ym,
-                  coalesce(sum(case when type = 'bonus' and direction = 'credit' then amount_paise else 0 end), 0)::bigint as bonus_paise,
-                  coalesce(sum(case when type = 'advance' and direction = 'debit' then amount_paise else 0 end), 0)::bigint as advances_paise,
-                  coalesce(sum(case when type = 'payment' and direction = 'debit' then amount_paise else 0 end), 0)::bigint as payments_paise,
-                  coalesce(sum(case when type = 'deduction' and direction = 'debit' then amount_paise else 0 end), 0)::bigint as deductions_paise,
-                  coalesce(sum(case when direction = 'credit' then amount_paise else -amount_paise end), 0)::bigint as txn_net_paise
+           where org_id = $1 and counts_for_pay and work_date between $2::date and $3::date and deleted_at is null ${siteFilterWl}`, params);
+          const txnRes = await tx.query(`select to_char(txn_date, 'YYYY-MM') as ym, type, direction, amount_paise
            from transactions
-           where org_id = $1 and txn_date between $2::date and $3::date and deleted_at is null ${siteFilterTxn}
-           group by 1`, params);
-          const attMap = new Map(attRes.rows.map((r) => [r.ym, r]));
-          const wlMap = new Map(wlRes.rows.map((r) => [r.ym, r]));
-          const txnMap = new Map(txnRes.rows.map((r) => [r.ym, r]));
+           where org_id = $1 and txn_date between $2::date and $3::date and deleted_at is null ${siteFilterTxn}`, params);
+          const attByM = /* @__PURE__ */ new Map();
+          for (const r of attRes.rows) {
+            const list = attByM.get(r.ym) ?? [];
+            list.push(r);
+            attByM.set(r.ym, list);
+          }
+          const wlByM = /* @__PURE__ */ new Map();
+          for (const r of wlRes.rows) {
+            const list = wlByM.get(r.ym) ?? [];
+            list.push(Number(r.amount_paise));
+            wlByM.set(r.ym, list);
+          }
+          const txnByM = /* @__PURE__ */ new Map();
+          for (const r of txnRes.rows) {
+            const list = txnByM.get(r.ym) ?? [];
+            list.push({ type: r.type, direction: r.direction, amountPaise: Number(r.amount_paise) });
+            txnByM.set(r.ym, list);
+          }
           const months = [];
           const cur = new Date(startD.getTime());
           for (let i = 0; i < b.months; i++) {
             const ym = cur.toISOString().slice(0, 7);
-            const a = attMap.get(ym);
-            const wl = wlMap.get(ym);
-            const txr = txnMap.get(ym);
-            const attEarned = Number(a?.earned_paise ?? 0);
-            const pieceEarned = Number(wl?.piece_paise ?? 0);
-            const bonus = Number(txr?.bonus_paise ?? 0);
-            const advances = Number(txr?.advances_paise ?? 0);
-            const payments = Number(txr?.payments_paise ?? 0);
-            const deductions = Number(txr?.deductions_paise ?? 0);
-            const txnNet = Number(txr?.txn_net_paise ?? 0);
+            const aRows = attByM.get(ym) ?? [];
+            const wAmounts = wlByM.get(ym) ?? [];
+            const tRows = txnByM.get(ym) ?? [];
+            const s = (0, engine_1.summarizeWorkerPeriod)({
+              openingPaise: 0,
+              attendanceRows: aRows.map((x) => ({
+                earnedPaise: Number(x.earned_paise),
+                otHours: Number(x.ot_hours ?? 0),
+                dayRatePaise: Number(x.day_rate_paise ?? 0)
+              })),
+              pieceEarningsPaise: wAmounts,
+              transactions: tRows
+            });
+            const distinctDays = new Set(aRows.map((x) => x.work_date)).size;
+            const presentEntries = aRows.filter((x) => Number(x.units) > 0).length;
+            const totalUnits = Number(aRows.reduce((acc, x) => acc + Number(x.units), 0).toFixed(2));
             months.push({
               month: ym,
               label: (0, dates_1.formatMonthLabel)(`${ym}-01`),
-              days_recorded: Number(a?.days_recorded ?? 0),
-              present_entries: Number(a?.present_entries ?? 0),
-              total_units: Number(Number(a?.total_units ?? 0).toFixed(2)),
-              attendance_earned_paise: attEarned,
-              piece_earned_paise: pieceEarned,
-              bonus_paise: bonus,
-              advances_paise: advances,
-              payments_paise: payments,
-              deductions_paise: deductions,
-              total_cost_paise: attEarned + pieceEarned + bonus,
-              total_paid_out_paise: advances + payments,
-              net_dues_paise: attEarned + pieceEarned + txnNet
+              days_recorded: distinctDays,
+              present_entries: presentEntries,
+              total_units: totalUnits,
+              attendance_earned_paise: s.attendanceEarnedPaise,
+              piece_earned_paise: s.pieceEarnedPaise,
+              bonus_paise: s.bonusPaise,
+              advances_paise: s.advancesPaise,
+              payments_paise: s.paidPaise,
+              deductions_paise: s.deductionsPaise,
+              opening_adjustments_paise: s.adjustmentsPaise,
+              total_wages_paise: s.earnedPaise,
+              total_cost_paise: s.earnedPaise,
+              // RP-3: wages = attendance + piece (bonus kept separate!)
+              total_paid_out_paise: s.advancesPaise + s.paidPaise,
+              net_dues_paise: s.periodNetPaise
+              // EXACT sum: earned + bonus + opening/adjustments - adv - paid - ded
             });
             cur.setUTCMonth(cur.getUTCMonth() + 1);
           }
@@ -4599,10 +5113,15 @@ var require_routes9 = __commonJS({
             months,
             totals: {
               total_units: Number(months.reduce((s, m) => s + m.total_units, 0).toFixed(2)),
+              total_wages_paise: months.reduce((s, m) => s + m.total_wages_paise, 0),
               total_cost_paise: months.reduce((s, m) => s + m.total_cost_paise, 0),
+              bonus_paise: months.reduce((s, m) => s + m.bonus_paise, 0),
+              opening_adjustments_paise: months.reduce((s, m) => s + m.opening_adjustments_paise, 0),
               total_paid_out_paise: months.reduce((s, m) => s + m.total_paid_out_paise, 0),
               advances_paise: months.reduce((s, m) => s + m.advances_paise, 0),
-              payments_paise: months.reduce((s, m) => s + m.payments_paise, 0)
+              payments_paise: months.reduce((s, m) => s + m.payments_paise, 0),
+              deductions_paise: months.reduce((s, m) => s + m.deductions_paise, 0),
+              net_dues_paise: months.reduce((s, m) => s + m.net_dues_paise, 0)
             }
           };
         });
@@ -4627,19 +5146,24 @@ var require_routes9 = __commonJS({
             siteClause = `and a.site_id = $${params.length}`;
           }
           const rows = await tx.query(`select w.id as worker_id, w.name as worker_name, w.category, a.work_date::text as work_date,
-                  a.mark, a.units, a.ot_hours, a.earned_paise
+                  a.mark, a.units, a.ot_hours, a.day_rate_paise, a.earned_paise
            from attendance a
            join workers w on w.id = a.worker_id
            where a.org_id = $1 and a.work_date between $2::date and $3::date and a.deleted_at is null ${siteClause}
            order by w.name asc, a.work_date asc`, params);
+          const pieceClause = b.site_id ? `and l.site_id = $4` : "";
+          const pieceRows = await tx.query(`select w.id as worker_id, w.name as worker_name, w.category, l.amount_paise
+           from work_logs l
+           join workers w on w.id = l.worker_id
+           where l.org_id = $1 and l.counts_for_pay and l.work_date between $2::date and $3::date and l.deleted_at is null ${pieceClause}`, params);
           const byWorker = /* @__PURE__ */ new Map();
-          for (const r of rows.rows) {
-            let entry = byWorker.get(r.worker_id);
+          const ensureEntry = (workerId, workerName, category) => {
+            let entry = byWorker.get(workerId);
             if (!entry) {
               entry = {
-                worker_id: r.worker_id,
-                worker_name: r.worker_name,
-                category: r.category,
+                worker_id: workerId,
+                worker_name: workerName,
+                category,
                 days: {},
                 marks: {},
                 present_days: 0,
@@ -4648,10 +5172,18 @@ var require_routes9 = __commonJS({
                 ot_days: 0,
                 ot_hours: 0,
                 total_units: 0,
+                attendance_items: [],
+                piece_items: [],
+                attendance_earned_paise: 0,
+                piece_earned_paise: 0,
                 total_earned_paise: 0
               };
-              byWorker.set(r.worker_id, entry);
+              byWorker.set(workerId, entry);
             }
+            return entry;
+          };
+          for (const r of rows.rows) {
+            const entry = ensureEntry(r.worker_id, r.worker_name, r.category);
             const u = Number(r.units);
             entry.days[r.work_date] = (entry.days[r.work_date] ?? 0) + u;
             entry.marks[r.work_date] = r.mark;
@@ -4666,14 +5198,41 @@ var require_routes9 = __commonJS({
             }
             entry.ot_hours = Number((entry.ot_hours + Number(r.ot_hours ?? 0)).toFixed(2));
             entry.total_units = Number((entry.total_units + u).toFixed(2));
-            entry.total_earned_paise += Number(r.earned_paise);
+            entry.attendance_items.push({
+              earnedPaise: Number(r.earned_paise),
+              otHours: Number(r.ot_hours ?? 0),
+              dayRatePaise: Number(r.day_rate_paise ?? 0)
+            });
           }
+          for (const p of pieceRows.rows) {
+            const entry = ensureEntry(p.worker_id, p.worker_name, p.category);
+            entry.piece_items.push(Number(p.amount_paise));
+          }
+          const finalRows = Array.from(byWorker.values()).sort((a, b2) => a.worker_name.localeCompare(b2.worker_name)).map(({ attendance_items, piece_items, ...rest }) => {
+            const s = (0, engine_1.summarizeWorkerPeriod)({
+              openingPaise: 0,
+              attendanceRows: attendance_items,
+              pieceEarningsPaise: piece_items,
+              transactions: []
+            });
+            return {
+              ...rest,
+              attendance_earned_paise: s.attendanceEarnedPaise,
+              piece_earned_paise: s.pieceEarnedPaise,
+              total_earned_paise: s.earnedPaise
+            };
+          });
           const payload = {
             business_name: orgRes.rows[0]?.name ?? "HazriBook",
             site_name: siteName,
             period_start: b.period_start,
             period_end: b.period_end,
-            rows: Array.from(byWorker.values())
+            totals: {
+              attendance_earned_paise: finalRows.reduce((s, r) => s + r.attendance_earned_paise, 0),
+              piece_earned_paise: finalRows.reduce((s, r) => s + r.piece_earned_paise, 0),
+              total_earned_paise: finalRows.reduce((s, r) => s + r.total_earned_paise, 0)
+            },
+            rows: finalRows
           };
           const exportId = (0, crypto_1.newId)();
           await tx.query(`insert into exports (id, org_id, report_type, params, payload, status, created_by)

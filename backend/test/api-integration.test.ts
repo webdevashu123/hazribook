@@ -455,4 +455,42 @@ describe('HazriBook API v1 Integration (Real PostgreSQL via PGlite, NO OTP)', ()
     assert.equal(pRow.earned_paise, expectedEarned);
     assert.equal(muster.body.muster_roll.totals.total_earned_paise, siteSum.body.summary.total_cost_paise);
   });
+
+  it('supports NO-OTP recovery codes, one-time reset-with-code, and invite preview (B1, B8)', async () => {
+    const inv = await api(baseUrl, 'POST', '/api/v1/org/members/invite', {
+      token: ownerToken,
+      body: { role: 'accountant', site_ids: [siteId] },
+    });
+    const preview = await api(baseUrl, 'GET', `/api/v1/invites/${inv.body.invite.code}/preview`);
+    assert.equal(preview.status, 200);
+    assert.equal(preview.body.role, 'accountant');
+    assert.ok(preview.body.org_name);
+    assert.equal(preview.body.invited_phone, undefined);
+
+    const rc = await api(baseUrl, 'POST', '/api/v1/auth/recovery-codes/generate', { token: ownerToken });
+    assert.equal(rc.status, 201);
+    assert.equal(rc.body.codes.length, 10);
+    const oneCode = rc.body.codes[0];
+
+    const bad = await api(baseUrl, 'POST', '/api/v1/auth/reset-with-code', {
+      body: { identifier: '9800000001', code: 'ZZZZ-9999', new_password: 'newpassword123' },
+    });
+    assert.equal(bad.status, 401);
+
+    const ok = await api(baseUrl, 'POST', '/api/v1/auth/reset-with-code', {
+      body: { identifier: '9800000001', code: oneCode, new_password: 'newpassword123' },
+    });
+    assert.equal(ok.status, 200);
+
+    const reuse = await api(baseUrl, 'POST', '/api/v1/auth/reset-with-code', {
+      body: { identifier: '9800000001', code: oneCode, new_password: 'otherpassword123' },
+    });
+    assert.equal(reuse.status, 401);
+
+    // Login with new password works
+    const loginNew = await api(baseUrl, 'POST', '/api/v1/auth/login', {
+      body: { identifier: '9800000001', password: 'newpassword123' },
+    });
+    assert.equal(loginNew.status, 200);
+  });
 });

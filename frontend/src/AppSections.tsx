@@ -16,6 +16,7 @@ import type {
   MappedWorker,
   SiteItem,
 } from './lib/types'
+import { apiFetch } from './lib/api'
 import { categoryToRoleIndex, initialsOf, paiseToRupees, rupeesToPaise } from './lib/types'
 import {
   ActionSpinner,
@@ -903,8 +904,32 @@ export function MoreSection({
   const [archiveLoading, setArchiveLoading] = useState(false)
   const [archiveQuery, setArchiveQuery] = useState('')
   const [restoringId, setRestoringId] = useState<string | null>(null)
+  const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null)
+  const [rcBusy, setRcBusy] = useState(false)
+  const [curPwd, setCurPwd] = useState('')
+  const [newPwd, setNewPwd] = useState('')
+  const [pwdMsg, setPwdMsg] = useState('')
+  const [auditLogs, setAuditLogs] = useState<any[]>([])
+  const [showAudit, setShowAudit] = useState(false)
+  const [auditLoading, setAuditLoading] = useState(false)
   const archiveRef = useRef<HTMLElement>(null)
   const t = (c: Copy) => copyAt(en, c)
+
+  const toggleAudit = async () => {
+    const next = !showAudit
+    setShowAudit(next)
+    if (next && auditLogs.length === 0) {
+      setAuditLoading(true)
+      try {
+        const res = await apiFetch<{ audit_logs: any[] }>('/audit?limit=30')
+        setAuditLogs(res.audit_logs ?? [])
+      } catch {
+        setAuditLogs([])
+      } finally {
+        setAuditLoading(false)
+      }
+    }
+  }
 
   const openArchiveList = async () => {
     setShowArchived(true)
@@ -1206,6 +1231,104 @@ export function MoreSection({
           </div>
         </section>
       </div>
+
+      {/* MO-4: Account Security (Recovery Codes & Change Password — NO OTP!) */}
+      <section className={`${card} space-y-3 p-5`}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-lg font-bold text-primary">{t(['खाता सुरक्षा (रिकवरी कोड)', 'Account Security & Recovery Codes'])}</h2>
+            <p className="text-xs text-muted">{t(['पासवर्ड भूलने पर काम आने वाले 10 एक-बारगी कोड — बिना OTP।', '10 one-time recovery codes if you forget your password (no OTP).'])}</p>
+          </div>
+          <button
+            type="button"
+            disabled={rcBusy}
+            onClick={async () => {
+              setRcBusy(true)
+              try {
+                const res = await apiFetch<{ codes: string[] }>('/auth/recovery-codes/generate', { method: 'POST' })
+                setRecoveryCodes(res.codes)
+              } finally {
+                setRcBusy(false)
+              }
+            }}
+            className="min-h-10 rounded-xl bg-navy px-4 text-xs font-bold text-white hover:bg-[#294c78] disabled:opacity-50"
+          >
+            {rcBusy ? '…' : t(['नए 10 कोड बनाएं', 'Generate 10 Codes'])}
+          </button>
+        </div>
+
+        {recoveryCodes && (
+          <div className="space-y-2 rounded-xl border border-line bg-paper p-3.5">
+            <div className="text-xs font-bold text-due">{t(['इन कोड्स को अभी कहीं सुरक्षित लिख लें — यह दोबारा नहीं दिखेंगे।', 'Save these codes now — they are only shown once.'])}</div>
+            <div className="grid grid-cols-2 gap-2 font-mono text-xs font-extrabold sm:grid-cols-5">
+              {recoveryCodes.map(c => (
+                <code key={c} className="rounded-lg border border-line bg-surface px-2 py-1.5 text-center text-primary">{c}</code>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => void navigator.clipboard?.writeText(recoveryCodes.join('\n'))}
+              className="min-h-9 rounded-lg border border-line bg-surface px-3 text-xs font-bold text-primary hover:bg-soft"
+            >
+              {t(['सभी कॉपी करें', 'Copy all'])}
+            </button>
+          </div>
+        )}
+
+        <form
+          onSubmit={async e => {
+            e.preventDefault()
+            setPwdMsg('')
+            try {
+              await apiFetch('/auth/change-password', { method: 'POST', body: { current_password: curPwd, new_password: newPwd } })
+              setCurPwd('')
+              setNewPwd('')
+              setPwdMsg(en ? 'Password updated ✓' : 'पासवर्ड बदल गया ✓')
+            } catch (err: any) {
+              setPwdMsg(err?.message ?? (en ? 'Failed to change password' : 'पासवर्ड नहीं बदला जा सका'))
+            }
+          }}
+          className="grid gap-2 border-t border-line pt-3 sm:grid-cols-[1fr_1fr_auto]"
+        >
+          <input type="password" className={field} placeholder={t(['वर्तमान पासवर्ड', 'Current password'])} value={curPwd} onChange={e => setCurPwd(e.target.value)} required />
+          <input type="password" minLength={6} className={field} placeholder={t(['नया पासवर्ड (6+)', 'New password (6+)'])} value={newPwd} onChange={e => setNewPwd(e.target.value)} required />
+          <button type="submit" className="min-h-12 rounded-xl border border-navy px-4 text-xs font-bold text-primary hover:bg-soft">{t(['पासवर्ड बदलें', 'Change'])}</button>
+        </form>
+        {pwdMsg && <p className="text-xs font-bold text-primary">{pwdMsg}</p>}
+      </section>
+
+      {/* MO-5: Activity / Audit Log Viewer */}
+      {canManage && (
+        <section className={`${card} space-y-3 p-5`}>
+          <div className="flex items-center justify-between">
+            <h2 className="text-lg font-bold text-primary">{t(['गतिविधि इतिहास', 'Activity Log'])}</h2>
+            <button type="button" onClick={() => void toggleAudit()} className="min-h-9 rounded-lg border border-line px-3 text-xs font-bold text-primary hover:bg-soft">
+              {showAudit ? t(['छिपाएँ', 'Hide']) : t(['देखें', 'Show'])}
+            </button>
+          </div>
+          {showAudit && (
+            auditLoading ? (
+              <p className="text-xs text-muted">{t(['लोड हो रहा है…', 'Loading…'])}</p>
+            ) : auditLogs.length === 0 ? (
+              <p className="text-xs text-muted">{t(['अभी कोई गतिविधि नहीं है।', 'No activity logged yet.'])}</p>
+            ) : (
+              <ul className="divide-y divide-line text-xs">
+                {auditLogs.slice(0, 20).map(log => (
+                  <li key={log.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                    <div>
+                      <strong className="text-primary">{log.actor_name ?? 'User'}</strong>{' '}
+                      <span className="rounded bg-soft px-1.5 py-0.5 font-bold uppercase text-navy">{log.action}</span>{' '}
+                      <span className="text-muted">{log.entity}</span>
+                      {log.reason && <span className="text-muted"> — {log.reason}</span>}
+                    </div>
+                    <time className="text-muted tabular-nums">{String(log.created_at ?? '').slice(0, 16).replace('T', ' ')}</time>
+                  </li>
+                ))}
+              </ul>
+            )
+          )}
+        </section>
+      )}
 
       {/* MO-1: Sign Out cleanly at the bottom */}
       <div className="pt-2">
