@@ -1065,27 +1065,8 @@ export function MoreSection({
   const [curPwd, setCurPwd] = useState('')
   const [newPwd, setNewPwd] = useState('')
   const [pwdMsg, setPwdMsg] = useState('')
-  const [auditLogs, setAuditLogs] = useState<any[]>([])
-  const [showAudit, setShowAudit] = useState(false)
-  const [auditLoading, setAuditLoading] = useState(false)
   const archiveRef = useRef<HTMLElement>(null)
   const t = (c: Copy) => copyAt(en, c)
-
-  const toggleAudit = async () => {
-    const next = !showAudit
-    setShowAudit(next)
-    if (next && auditLogs.length === 0) {
-      setAuditLoading(true)
-      try {
-        const res = await apiFetch<{ audit_logs: any[] }>('/audit?limit=30')
-        setAuditLogs(res.audit_logs ?? [])
-      } catch {
-        setAuditLogs([])
-      } finally {
-        setAuditLoading(false)
-      }
-    }
-  }
 
   const openArchiveList = async () => {
     setShowArchived(true)
@@ -1452,39 +1433,6 @@ export function MoreSection({
         </form>
         {pwdMsg && <p className="text-xs font-bold text-primary">{pwdMsg}</p>}
       </section>
-
-      {/* MO-5: Activity / Audit Log Viewer */}
-      {canManage && (
-        <section className={`${card} space-y-3 p-5`}>
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-bold text-primary">{t(['गतिविधि इतिहास', 'Activity Log'])}</h2>
-            <button type="button" onClick={() => void toggleAudit()} className="min-h-9 rounded-lg border border-line px-3 text-xs font-bold text-primary hover:bg-soft">
-              {showAudit ? t(['छिपाएँ', 'Hide']) : t(['देखें', 'Show'])}
-            </button>
-          </div>
-          {showAudit && (
-            auditLoading ? (
-              <p className="text-xs text-muted">{t(['लोड हो रहा है…', 'Loading…'])}</p>
-            ) : auditLogs.length === 0 ? (
-              <p className="text-xs text-muted">{t(['अभी कोई गतिविधि नहीं है।', 'No activity logged yet.'])}</p>
-            ) : (
-              <ul className="divide-y divide-line text-xs">
-                {auditLogs.slice(0, 20).map(log => (
-                  <li key={log.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                    <div>
-                      <strong className="text-primary">{log.actor_name ?? 'User'}</strong>{' '}
-                      <span className="rounded bg-soft px-1.5 py-0.5 font-bold uppercase text-navy">{log.action}</span>{' '}
-                      <span className="text-muted">{log.entity}</span>
-                      {log.reason && <span className="text-muted"> — {log.reason}</span>}
-                    </div>
-                    <time className="text-muted tabular-nums">{String(log.created_at ?? '').slice(0, 16).replace('T', ' ')}</time>
-                  </li>
-                ))}
-              </ul>
-            )
-          )}
-        </section>
-      )}
 
       {/* MO-1: Sign Out cleanly at the bottom */}
       <div className="pt-2">
