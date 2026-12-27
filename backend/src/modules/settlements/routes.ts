@@ -23,6 +23,22 @@ const closeSchema = z.object({
   mode: z.enum(['cash', 'upi', 'bank', 'cheque', 'other']).default('cash'),
 });
 
+const batchPaymentsSchema = z.object({
+  payments: z.array(
+    z.object({
+      worker_id: z.string().uuid(),
+      amount_paise: z.number().int().positive(),
+      mode: z.enum(['cash', 'upi', 'bank', 'cheque', 'other']).default('cash'),
+      txn_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      note: z.string().max(300).optional(),
+    })
+  ).min(1),
+});
+
+const reopenSchema = z.object({
+  reason: z.string().trim().min(3, 'Reason is required to reopen a closed settlement').max(300),
+});
+
 async function computeSettlementPreview(
   tx: Parameters<Parameters<typeof withOrgTransaction>[1]>[0],
   orgId: string,
@@ -304,6 +320,139 @@ router.post('/settlements/:id/close', validateBody(closeSchema), async (req, res
     next(err);
   }
 });
+
+/** POST /api/v1/settlements/:id/payments (B6: batch payments linked to settlement) */
+router.post('/settlements/:id/payments', validateBody(batchPaymentsSchema), async (req, res, next) => {
+  try {
+    const b = req.body as z.infer<typeof batchPaymentsSchema>;
+    const data = await withOrgTransaction(req.auth!.orgId, async (tx) => {
+      const sRes = await tx.query<{ id: string; period_start: string; period_end: string; status: string }>(
+        `select id, period_start::text as period_start, period_end::text as period_end, status
+         from settlements where id = $1 and org_id = $2 and deleted_at is null`,
+        [req.params.id, req.auth!.orgId]
+      );
+      const settlement = sRes.rows[0];
+      if (!settlement) throw AppError.notFound('SETTLEMENT_NOT_FOUND', 'Settlement not found');
+      if (settlement.status === 'closed') {
+        throw AppError.conflict('ALREADY_CLOSED', 'Reopen this settlement before adding batch payments.');
+      }
+
+      const created: any[] = [];
+      for (const p of b.payments) {
+        const txnId = newId();
+        const txnDate = p.txn_date ?? settlement.period_end;
+        const ins = await tx.query(
+          `insert into transactions (
+             id, org_id, worker_id, txn_date, type, direction, amount_paise, mode, note, settlement_id, created_by, updated_by
+           ) values ($1, $2, $3, $4::date, 'payment', 'debit', $5, $6, $7, $8, $9, $9)
+           returning id, worker_id, txn_date::text as txn_date, type, direction, amount_paise, mode, note`,
+          [
+            txnId,
+            req.auth!.orgId,
+            p.worker_id,
+            txnDate,
+            p.amount_paise,
+            p.mode,
+            p.note ?? `Settlement payment (${settlement.period_start} to ${settlement.period_end})`,
+            settlement.id,
+            req.auth!.userId,
+          ]
+        );
+        await tx.query(
+          `update settlement_lines
+           set paid_paise = paid_paise + $1
+           where settlement_id = $2 and worker_id = $3 and org_id = $4`,
+          [p.amount_paise, settlement.id, p.worker_id, req.auth!.orgId]
+        );
+        await recordChangeLog(tx, {
+          orgId: req.auth!.orgId,
+          entity: 'transaction',
+          entityId: txnId,
+          action: 'upsert',
+          rev: 1,
+          data: ins.rows[0],
+        });
+        created.push({ ...ins.rows[0], amount_paise: Number(ins.rows[0].amount_paise) });
+      }
+
+      await recordAuditLog(tx, {
+        orgId: req.auth!.orgId,
+        actorUserId: req.auth!.userId,
+        entity: 'settlement',
+        entityId: settlement.id,
+        action: 'update',
+        reason: 'batch_payments',
+        newValue: { count: created.length, total_paise: created.reduce((s, x) => s + x.amount_paise, 0) },
+      });
+
+      return { created, count: created.length };
+    });
+    res.status(201).json(data);
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** POST /api/v1/settlements/:id/reopen (B6: owner-only reopen with audit log) */
+router.post(
+  '/settlements/:id/reopen',
+  requirePermission('canEditLockedEntries'),
+  validateBody(reopenSchema),
+  async (req, res, next) => {
+    try {
+      const { reason } = req.body as z.infer<typeof reopenSchema>;
+      const data = await withOrgTransaction(req.auth!.orgId, async (tx) => {
+        const sRes = await tx.query<{ id: string; status: string }>(
+          `select id, status from settlements where id = $1 and org_id = $2 and deleted_at is null`,
+          [req.params.id, req.auth!.orgId]
+        );
+        const settlement = sRes.rows[0];
+        if (!settlement) throw AppError.notFound('SETTLEMENT_NOT_FOUND', 'Settlement not found');
+        if (settlement.status !== 'closed') {
+          throw AppError.conflict('NOT_CLOSED', 'Settlement is already open.');
+        }
+
+        const attUnlock = await tx.query(
+          `update attendance set state = 'open', settlement_id = null, rev = rev + 1, updated_at = now()
+           where org_id = $1 and settlement_id = $2 and deleted_at is null`,
+          [req.auth!.orgId, settlement.id]
+        );
+        await tx.query(
+          `update transactions set settlement_id = null
+           where org_id = $1 and settlement_id = $2 and deleted_at is null`,
+          [req.auth!.orgId, settlement.id]
+        );
+        await tx.query(
+          `update work_logs set settlement_id = null
+           where org_id = $1 and settlement_id = $2 and deleted_at is null`,
+          [req.auth!.orgId, settlement.id]
+        );
+
+        const opened = await tx.query(
+          `update settlements set status = 'open', closed_by = null, closed_at = null, rev = rev + 1, updated_at = now()
+           where id = $1 and org_id = $2
+           returning id, period_start::text as period_start, period_end::text as period_end, status`,
+          [settlement.id, req.auth!.orgId]
+        );
+
+        await recordAuditLog(tx, {
+          orgId: req.auth!.orgId,
+          actorUserId: req.auth!.userId,
+          entity: 'settlement',
+          entityId: settlement.id,
+          action: 'update',
+          reason: `reopen: ${reason}`,
+          newValue: { unlocked_attendance_rows: attUnlock.rowCount },
+        });
+
+        return { settlement: opened.rows[0], unlocked_attendance_rows: attUnlock.rowCount };
+      });
+      res.json(data);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 /** GET /api/v1/settlements */
 router.get('/settlements', async (req, res, next) => {

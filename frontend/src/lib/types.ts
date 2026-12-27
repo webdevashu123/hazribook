@@ -98,6 +98,8 @@ export interface ApiSettlement {
   period_start: string
   period_end: string
   status: 'open' | 'closed'
+  worker_count?: number
+  total_payable_paise?: number
   notes?: string | null
   closed_at?: string | null
 }

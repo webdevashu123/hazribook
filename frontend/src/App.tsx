@@ -133,10 +133,13 @@ export default function App() {
   const [amount, setAmount] = useState('')
   const [transaction, setTransaction] = useState<'payment' | 'advance' | 'deduction' | 'bonus'>('payment')
   const [payMode, setPayMode] = useState<'cash' | 'upi' | 'bank'>('cash')
+  const [payDate, setPayDate] = useState(() => todayIST())
+  const [payWorkerSearch, setPayWorkerSearch] = useState('')
   const [payNote, setPayNote] = useState('')
   const [workerFormKey, setWorkerFormKey] = useState(0)
   const [workerCategory, setWorkerCategory] = useState<'labour' | 'skilled' | 'staff'>('labour')
   const [openingBaaki, setOpeningBaaki] = useState('')
+  const [openingDir, setOpeningDir] = useState<'dena' | 'lena'>('dena')
   const [editingWorker, setEditingWorker] = useState<MappedWorker | null>(null)
   const [editName, setEditName] = useState('')
   const [editPhone, setEditPhone] = useState('')
@@ -414,7 +417,8 @@ export default function App() {
       return
     }
     try {
-      const openingVal = Number(openingBaaki)
+      const openingVal = Math.abs(Number(openingBaaki) || 0)
+      const signedOpening = openingVal > 0 ? (openingDir === 'dena' ? openingVal : -openingVal) : 0
       await apiFetch('/workers', {
         method: 'POST',
         body: {
@@ -424,15 +428,20 @@ export default function App() {
           rate_type: workerCategory === 'staff' ? 'month' : 'day',
           rate_paise: rupeesToPaise(entry.rate),
           site_ids: [activeSiteId],
-          opening_balance_paise: Number.isFinite(openingVal) && openingVal !== 0 ? rupeesToPaise(openingVal) : undefined,
+          opening_balance_paise: signedOpening !== 0 ? rupeesToPaise(signedOpening) : undefined,
         },
       })
       workerDialog.current?.close()
       setOpeningBaaki('')
+      setOpeningDir('dena')
       showToast(en ? `Added ${entry.name}` : `${entry.name} जुड़ गए`)
       await loadSiteData(activeSiteId, day)
     } catch (err: any) {
-      showToast(err?.message ?? 'Failed to add worker', 'err')
+      if (err?.code === 'DUPLICATE_WORKER_PHONE') {
+        showToast(err.message, 'err')
+      } else {
+        showToast(err?.message ?? 'Failed to add worker', 'err')
+      }
     }
   }
 
@@ -536,7 +545,7 @@ export default function App() {
         body: {
           worker_id: w.apiId,
           site_id: activeSiteId,
-          txn_date: day,
+          txn_date: payDate,
           type: transaction,
           amount_paise: rupeesToPaise(val),
           mode: payMode,
@@ -935,6 +944,7 @@ export default function App() {
               day={day}
               siteId={activeSiteId}
               settlements={settlements}
+              canReopen={session.permissions.canEditLockedEntries}
               onPreview={async (period_start, period_end, site_id) => {
                 const res = await apiFetch<{ lines: any[] }>('/settlements/preview', {
                   method: 'POST',
@@ -952,6 +962,26 @@ export default function App() {
                   body: { mark_all_paid: false, mode: 'cash' },
                 })
                 showToast(en ? 'Settlement closed & locked' : 'अवधि बंद और लॉक हो गई')
+                if (activeSiteId) await loadSiteData(activeSiteId, day)
+              }}
+              onPayAndClose={async (period_start, period_end, mode, site_id) => {
+                const created = await apiFetch<{ settlement: ApiSettlement }>('/settlements', {
+                  method: 'POST',
+                  body: { period_start, period_end, site_id },
+                })
+                await apiFetch(`/settlements/${created.settlement.id}/close`, {
+                  method: 'POST',
+                  body: { mark_all_paid: true, mode },
+                })
+                showToast(en ? 'All paid, settlement closed & locked' : 'सभी भुगतान दर्ज, हिसाब बंद और लॉक हो गया')
+                if (activeSiteId) await loadSiteData(activeSiteId, day)
+              }}
+              onReopen={async (settlementId, reason) => {
+                await apiFetch(`/settlements/${settlementId}/reopen`, {
+                  method: 'POST',
+                  body: { reason },
+                })
+                showToast(en ? 'Settlement reopened' : 'सेटलमेंट दोबारा खुल गया')
                 if (activeSiteId) await loadSiteData(activeSiteId, day)
               }}
             />
@@ -1086,33 +1116,79 @@ export default function App() {
         <div className="mt-6"><Action disabled={draftMark === null || savingHazri} onClick={() => void saveSingleEditor()}><Bilingual text={['हाज़री सेव करें', 'Save Hazri']} en={en} secondary="text-inherit" /></Action></div>
       </dialog>
 
-      {/* Money / Ledger Keypad Dialog */}
+      {/* PA-5: Money / Ledger Keypad Dialog (Searchable Worker Picker + 4 Full-Name Type Chips + Date & Mode Chips) */}
       <dialog ref={cashDialog} className={`${card} fixed inset-x-0 bottom-0 mx-auto max-h-[calc(100%-1rem)] w-full max-w-md space-y-3 overflow-auto rounded-b-none p-4 text-ink backdrop:bg-[#0b1a2c]/60 sm:inset-y-0 sm:m-auto sm:w-[calc(100%-2rem)] sm:rounded-xl`}>
         <div className="flex items-start justify-between gap-2">
-          <h2 className="text-[22px] font-semibold text-primary"><Bilingual text={['रकम दर्ज करें', 'Record amount']} en={en} /></h2>
+          <h2 className="text-xl font-extrabold text-primary">{t(['रकम दर्ज करें', 'Record amount'])}</h2>
           <button className={iconButton} onClick={() => cashDialog.current?.close()} aria-label={t(['बंद करें', 'Close'])}><Icon name="x" /></button>
         </div>
-        <label className="grid gap-1 text-sm font-semibold">
-          {t(['मज़दूर', 'Worker'])}
-          <select className={field} value={payWorkerIdx} onChange={e => setPayWorkerIdx(Number(e.target.value))}>
-            {workers.map(w => <option key={w.apiId} value={w.id}>{t(w.name)}</option>)}
-          </select>
-        </label>
-        <div role="group" className="grid grid-cols-4 gap-1 rounded-xl bg-soft p-1">
+
+        {/* Searchable worker picker */}
+        <div className="space-y-1.5">
+          <input
+            type="search"
+            className={`${field} !min-h-10 text-sm`}
+            value={payWorkerSearch}
+            onChange={e => setPayWorkerSearch(e.target.value)}
+            placeholder={t(['मज़दूर खोजें…', 'Search worker…'])}
+          />
+          <div className="max-h-28 space-y-1 overflow-y-auto rounded-xl border border-line bg-paper p-1">
+            {workers
+              .filter(w => !payWorkerSearch.trim() || t(w.name).toLowerCase().includes(payWorkerSearch.trim().toLowerCase()))
+              .map(w => (
+                <button
+                  key={w.apiId}
+                  type="button"
+                  onClick={() => { setPayWorkerIdx(w.id); setPayWorkerSearch('') }}
+                  className={`flex min-h-10 w-full items-center justify-between rounded-lg px-2.5 text-left text-sm ${payWorkerIdx === w.id ? 'bg-navy font-bold text-white' : 'hover:bg-soft'}`}
+                >
+                  <span className="truncate">{t(w.name)}</span>
+                  <span className={`shrink-0 text-xs tabular-nums ${payWorkerIdx === w.id ? 'text-[#ffba78]' : w.balance > 0 ? 'text-due' : 'text-credit'}`}>
+                    {money(Math.abs(w.balance))}
+                  </span>
+                </button>
+              ))}
+          </div>
+        </div>
+
+        {/* 4 big full-name type chips */}
+        <div role="group" className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
           {(['payment', 'advance', 'deduction', 'bonus'] as const).map(mode => (
-            <button key={mode} onClick={() => setTransaction(mode)} aria-pressed={transaction === mode} className={`min-h-11 rounded-lg px-1 text-xs font-bold text-primary ${mode === transaction ? 'bg-surface shadow-card' : ''}`}>
-              {t(mode === 'payment' ? ['भुगतान', 'Pay'] : mode === 'advance' ? ['पेशगी', 'Adv'] : mode === 'deduction' ? ['कटौती', 'Ded'] : ['बोनस', 'Bonus'])}
+            <button
+              key={mode}
+              type="button"
+              onClick={() => setTransaction(mode)}
+              aria-pressed={transaction === mode}
+              className={`min-h-11 rounded-xl border px-2 text-xs font-extrabold transition ${
+                mode === transaction ? 'border-navy bg-navy text-white' : 'border-line bg-surface text-primary hover:bg-soft'
+              }`}
+            >
+              {t(mode === 'payment' ? ['भुगतान', 'Payment'] : mode === 'advance' ? ['पेशगी', 'Advance'] : mode === 'deduction' ? ['कटौती', 'Deduction'] : ['बोनस', 'Bonus'])}
             </button>
           ))}
         </div>
-        <div className="grid grid-cols-2 gap-2">
-          <select aria-label="Payment mode" value={payMode} onChange={e => setPayMode(e.target.value as 'cash' | 'upi' | 'bank')} className="min-h-10 text-sm">
-            <option value="cash">Cash</option>
-            <option value="upi">UPI</option>
-            <option value="bank">Bank</option>
-          </select>
-          <input className={field} placeholder={t(['नोट (वैकल्पिक)', 'Note (optional)'])} value={payNote} onChange={e => setPayNote(e.target.value)} />
+
+        {/* Date chips (Today / Yesterday / Custom) + Mode chips (Cash / UPI / Bank) */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {([
+            [todayIST(), ['आज', 'Today']],
+            [moveDay(todayIST(), -1), ['कल', 'Yesterday']],
+          ] as const).map(([dt, lbl]) => (
+            <button key={dt} type="button" onClick={() => setPayDate(dt)} className={`min-h-9 rounded-full border px-3 text-xs font-bold ${payDate === dt ? 'border-navy bg-navy text-white' : 'border-line bg-paper text-primary'}`}>
+              {t(lbl)}
+            </button>
+          ))}
+          <input type="date" aria-label="Transaction date" value={payDate} onChange={e => e.target.value && setPayDate(e.target.value)} className="h-9 rounded-full border border-line bg-paper px-2 text-xs font-bold text-primary" />
+          <div className="ml-auto flex gap-1">
+            {(['cash', 'upi', 'bank'] as const).map(m => (
+              <button key={m} type="button" onClick={() => setPayMode(m)} className={`min-h-9 rounded-full border px-2.5 text-xs font-bold uppercase ${payMode === m ? 'border-navy bg-navy text-white' : 'border-line bg-paper text-primary'}`}>
+                {m}
+              </button>
+            ))}
+          </div>
         </div>
+
+        <input className={`${field} !min-h-10 text-sm`} placeholder={t(['नोट (वैकल्पिक)', 'Note (optional)'])} value={payNote} onChange={e => setPayNote(e.target.value)} />
         <Keypad value={amount} onChange={setAmount} en={en} />
         {Number(amount) > 0 && workers[payWorkerIdx] && (
           <div className="flex items-center justify-between rounded-xl bg-paper px-3 py-2 text-sm font-bold">
@@ -1123,31 +1199,42 @@ export default function App() {
         {savingCash && <PaisaCoinLoader en={en} label={['रकम सेव हो रही है…', 'Recording payment…']} />}
         <Action onClick={() => void saveCash()} disabled={savingCash || Number(amount) <= 0 || !workers[payWorkerIdx]}>
           {savingCash && <ActionSpinner />}
-          <Bilingual text={savingCash ? ['सेव हो रहा है…', 'Saving…'] : ['रकम सेव करें', 'Save amount']} en={en} secondary="text-inherit" />
+          {t(savingCash ? ['सेव हो रहा है…', 'Saving…'] : ['रकम सेव करें', 'Save amount'])}
         </Action>
       </dialog>
 
-      {/* Add New Worker Dialog */}
+      {/* WK-6: Add New Worker Dialog (3 quick fields + expandable More Details!) */}
       <dialog ref={workerDialog} className={`${card} fixed inset-x-0 bottom-0 mx-auto max-h-[calc(100%-1rem)] w-full max-w-md space-y-3 overflow-auto rounded-b-none p-4 text-ink backdrop:bg-[#0b1a2c]/60 sm:inset-y-0 sm:m-auto sm:w-[calc(100%-2rem)] sm:rounded-xl`}>
         <div className="flex items-start justify-between gap-2">
-          <h2 className="text-[22px] font-semibold text-primary"><Bilingual text={['नया मज़दूर', 'New worker']} en={en} /></h2>
+          <h2 className="text-xl font-extrabold text-primary">{t(['नया मज़दूर', 'New worker'])}</h2>
           <button className={iconButton} onClick={() => workerDialog.current?.close()} aria-label={t(['बंद करें', 'Close'])}><Icon name="x" /></button>
         </div>
-        <div className="grid grid-cols-2 gap-2">
-          <label className="grid gap-1 text-xs font-semibold">
-            {t(['श्रेणी', 'Category'])}
-            <select value={workerCategory} onChange={e => setWorkerCategory(e.target.value as 'labour' | 'skilled' | 'staff')} className="min-h-10 text-sm">
-              <option value="labour">{t(['मज़दूर', 'Labour'])}</option>
-              <option value="skilled">{t(['मिस्त्री', 'Skilled'])}</option>
-              <option value="staff">{t(['स्टाफ़ (मासिक)', 'Staff (Monthly)'])}</option>
-            </select>
-          </label>
-          <label className="grid gap-1 text-xs font-semibold">
-            {t(['पुरानी बाकी (₹)', 'Opening Baaki (₹)'])}
-            <input type="number" className={field} placeholder="0" value={openingBaaki} onChange={e => setOpeningBaaki(e.target.value)} />
-          </label>
-        </div>
         <WorkerForm key={workerFormKey} en={en} onSave={entry => void saveNewWorker(entry)} />
+        <details className="rounded-xl border border-line bg-paper p-3">
+          <summary className="cursor-pointer text-sm font-bold text-primary">
+            {t(['और जानकारी (श्रेणी, पुरानी बाकी)', 'More details (category, opening balance)'])}
+          </summary>
+          <div className="mt-3 space-y-2.5">
+            <label className="grid gap-1 text-xs font-semibold">
+              {t(['श्रेणी', 'Category'])}
+              <select value={workerCategory} onChange={e => setWorkerCategory(e.target.value as 'labour' | 'skilled' | 'staff')} className="min-h-11 text-sm">
+                <option value="labour">{t(['मज़दूर', 'Labour'])}</option>
+                <option value="skilled">{t(['मिस्त्री', 'Skilled'])}</option>
+                <option value="staff">{t(['स्टाफ़ (मासिक)', 'Staff (Monthly)'])}</option>
+              </select>
+            </label>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs font-semibold">
+                <span>{t(['पुरानी बाकी (₹)', 'Opening balance (₹)'])}</span>
+                <div className="flex gap-1">
+                  <button type="button" onClick={() => setOpeningDir('dena')} className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${openingDir === 'dena' ? 'bg-navy text-white' : 'bg-surface text-muted'}`}>{t(['देना है', 'Dena hai'])}</button>
+                  <button type="button" onClick={() => setOpeningDir('lena')} className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${openingDir === 'lena' ? 'bg-navy text-white' : 'bg-surface text-muted'}`}>{t(['लेना है', 'Lena hai'])}</button>
+                </div>
+              </div>
+              <input type="number" min="0" className={field} placeholder="0" value={openingBaaki} onChange={e => setOpeningBaaki(e.target.value)} />
+            </div>
+          </div>
+        </details>
       </dialog>
 
       {/* Edit Worker Dialog */}

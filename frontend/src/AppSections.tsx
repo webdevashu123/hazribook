@@ -378,9 +378,14 @@ export function WorkSection({
           </label>
           <button type="submit" disabled={busy || !workerId || !typeId} className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-navy px-5 font-bold text-white hover:bg-[#294c78] disabled:opacity-50">{busy ? <ActionSpinner /> : '+'}{' '}{t(['जोड़ें', 'Log'])}</button>
         </div>
-        <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-muted">
+        <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-paper px-3 py-2 text-xs font-bold text-primary">
           <input type="checkbox" checked={countsForPay} onChange={e => setCountsForPay(e.target.checked)} className="size-4 accent-navy" />
-          <span>{t(['ठेका / पीस-रेट भुगतान में जोड़ें', 'Include in piece-rate earnings'])} ({selectedType ? `${money(paiseToRupees(selectedType.default_rate_paise))}/${selectedType.unit}` : '—'})</span>
+          <span>{t(['हिसाब में जोड़ें', 'Include in earnings'])}</span>
+          {selectedType && Number(qty) > 0 && (
+            <span className="ml-1 rounded-full bg-soft px-2 py-0.5 tabular-nums text-navy">
+              {countsForPay ? '+' : ''}{money(Math.round(Number(qty) * paiseToRupees(selectedType.default_rate_paise) * 100) / 100)}
+            </span>
+          )}
         </label>
       </form>
 
@@ -619,15 +624,21 @@ export function SettlementSection({
   day,
   siteId,
   settlements,
+  canReopen,
   onPreview,
   onClosePeriod,
+  onPayAndClose,
+  onReopen,
 }: {
   en: boolean
   day: string
   siteId: string | null
   settlements: ApiSettlement[]
+  canReopen?: boolean
   onPreview: (start: string, end: string, siteId?: string) => Promise<ApiSettlementLine[]>
   onClosePeriod: (start: string, end: string, siteId?: string) => Promise<void>
+  onPayAndClose?: (start: string, end: string, mode: 'cash' | 'upi' | 'bank', siteId?: string) => Promise<void>
+  onReopen?: (settlementId: string, reason: string) => Promise<void>
 }) {
   const [periodStart, setPeriodStart] = useState(`${day.slice(0, 7)}-01`)
   const [periodEnd, setPeriodEnd] = useState(day)
@@ -635,6 +646,8 @@ export function SettlementSection({
   const [loading, setLoading] = useState(true)
   const [closing, setClosing] = useState(false)
   const [confirmOpen, setConfirmOpen] = useState(false)
+  const [markAllPaid, setMarkAllPaid] = useState(false)
+  const [payMode, setPayMode] = useState<'cash' | 'upi' | 'bank'>('cash')
   const t = (c: Copy) => copyAt(en, c)
 
   const loadPreview = async () => {
@@ -654,90 +667,155 @@ export function SettlementSection({
   }, [siteId])
 
   const totalPayable = lines.reduce((s, l) => s + paiseToRupees(l.payable_paise), 0)
+  const totalUnpaidPos = lines.reduce((s, l) => s + Math.max(0, paiseToRupees(l.payable_paise)), 0)
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-[26px] leading-tight font-extrabold text-primary">
-            <Bilingual text={['हिसाब बंद / सेटलमेंट', 'Settlement & Lock']} en={en} inline />
+          <h1 className="text-2xl leading-tight font-extrabold text-primary">
+            <Bilingual text={['हिसाब बंद', 'Settlement']} en={en} inline />
           </h1>
-          <p className="text-sm text-muted">{t(dateCopy(day))} · {t(['बंद अवधि की एंट्री लॉक हो जाती हैं', 'Closing locks entries for this period'])}</p>
+          <p className="text-xs text-muted">{t(dateCopy(day))} · {t(['बंद होने पर इस अवधि की एंट्री लॉक हो जाती हैं', 'Closing locks all entries in this period'])}</p>
         </div>
         <div className="flex gap-2">
-          <Action kind="secondary" onClick={() => window.print()}>Export PDF</Action>
-          <Action kind="danger" onClick={() => setConfirmOpen(true)}>{t(['अवधि लॉक करें', 'Close & Lock'])}</Action>
+          <Action kind="secondary" onClick={() => window.print()}>{t(['PDF / प्रिंट', 'Print / PDF'])}</Action>
+          {/* ST-2: Primary CTA uses orange/navy (red ONLY inside destructive confirm!) */}
+          <button
+            type="button"
+            onClick={() => setConfirmOpen(true)}
+            className="min-h-11 rounded-xl bg-safety px-5 text-sm font-extrabold text-[#1e1206] shadow-sm hover:bg-[#ffaa52]"
+          >
+            {t(['हिसाब बंद करें', 'Close Period'])}
+          </button>
         </div>
       </div>
 
       <div className={`${card} flex flex-wrap items-end gap-3 p-4`}>
-        <label className="grid gap-1 text-sm font-semibold">{t(['शुरू तारीख', 'From'])}<input type="date" className={field} value={periodStart} onChange={e => setPeriodStart(e.target.value)} /></label>
-        <label className="grid gap-1 text-sm font-semibold">{t(['अंत तारीख', 'To'])}<input type="date" className={field} value={periodEnd} onChange={e => setPeriodEnd(e.target.value)} /></label>
+        <label className="grid gap-1 text-xs font-bold">{t(['शुरू तारीख', 'From'])}<input type="date" className={field} value={periodStart} onChange={e => setPeriodStart(e.target.value)} /></label>
+        <label className="grid gap-1 text-xs font-bold">{t(['अंत तारीख', 'To'])}<input type="date" className={field} value={periodEnd} onChange={e => setPeriodEnd(e.target.value)} /></label>
         <button type="button" onClick={() => void loadPreview()} disabled={loading} className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-navy px-5 text-sm font-bold text-white hover:bg-[#294c78] disabled:opacity-50">
           {loading && <ActionSpinner />}
-          {loading ? t(['गणना हो रही है…', 'Calculating…']) : t(['हिसाब देखें', 'Preview'])}
+          {loading ? t(['गणना…', 'Calculating…']) : t(['हिसाब देखें', 'Preview'])}
         </button>
         <div className="ml-auto text-right">
           <div className="text-xs font-semibold text-muted">{t(['कुल देय', 'Total Payable'])}</div>
-          <div className="text-xl font-extrabold tabular-nums text-due">{loading ? '—' : money(totalPayable)}</div>
+          <div className={`text-xl font-extrabold tabular-nums ${totalPayable >= 0 ? 'text-due' : 'text-credit'}`}>{loading ? '—' : money(Math.abs(totalPayable))}</div>
         </div>
       </div>
 
       {loading && <SettlementLockLoader en={en} />}
 
+      {/* ST-1 / ST-5: Confirm with Pay-Now option + Carry-Forward Warning! */}
       {confirmOpen && (
-        <div className={`${card} flex flex-wrap items-center justify-between gap-3 border-due bg-[#fff7f7] p-4`}>
-          <p className="text-sm font-bold text-due">{t(['पक्का बंद करें? इसके बाद इस अवधि की एंट्री लॉक हो जाएँगी।', 'Confirm close? Entries in this period will be locked.'])}</p>
-          <div className="flex gap-2">
+        <div className={`${card} space-y-3 border-2 border-navy bg-soft p-4`}>
+          <div className="text-sm font-bold text-primary">
+            {markAllPaid
+              ? t([`सभी बकाया (${money(totalUnpaidPos)}) को भुगतान दर्ज करके लॉक करें:`, `Record payment (${money(totalUnpaidPos)}) for all due workers and lock:`])
+              : t([`चेतावनी: बिना भुगतान के लॉक करने पर ${money(totalUnpaidPos)} अगले महीने की Opening बाकी में आगे जाएगा।`, `Warning: ${money(totalUnpaidPos)} unpaid will carry forward as next period Opening.`])}
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-sm font-bold text-primary">
+              <input type="checkbox" checked={markAllPaid} onChange={e => setMarkAllPaid(e.target.checked)} className="size-4 accent-navy" />
+              <span>{t(['सभी का भुगतान अभी दर्ज करें', 'Mark all payable paid now'])}</span>
+            </label>
+            {markAllPaid && (
+              <div className="flex gap-1">
+                {(['cash', 'upi', 'bank'] as const).map(m => (
+                  <button key={m} type="button" onClick={() => setPayMode(m)} className={`min-h-9 rounded-full border px-3 text-xs font-bold uppercase ${payMode === m ? 'border-navy bg-navy text-white' : 'border-line bg-surface text-primary'}`}>{m}</button>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="flex flex-wrap justify-end gap-2">
             <Action kind="secondary" disabled={closing} onClick={() => setConfirmOpen(false)}>{t(['रद्द', 'Cancel'])}</Action>
             <Action kind="danger" disabled={closing} onClick={async () => {
               setClosing(true)
               try {
-                await onClosePeriod(periodStart, periodEnd, siteId ?? undefined)
+                if (markAllPaid && onPayAndClose) {
+                  await onPayAndClose(periodStart, periodEnd, payMode, siteId ?? undefined)
+                } else {
+                  await onClosePeriod(periodStart, periodEnd, siteId ?? undefined)
+                }
                 setConfirmOpen(false)
+                setMarkAllPaid(false)
                 await loadPreview()
               } finally {
                 setClosing(false)
               }
-            }}>{closing ? <ActionSpinner /> : null}{t(closing ? ['लॉक हो रहा है…', 'Locking…'] : ['हाँ, लॉक करें', 'Confirm Lock'])}</Action>
+            }}>{closing ? <ActionSpinner /> : null}{t(closing ? ['लॉक हो रहा है…', 'Locking…'] : [markAllPaid ? 'भुगतान व लॉक करें' : 'हाँ, लॉक करें', markAllPaid ? 'Pay & Lock' : 'Confirm Lock'])}</Action>
           </div>
         </div>
       )}
 
+      {/* ST-3: Separate clear columns (Opening, Earned, Bonus, Advance, Paid, Deduction, Payable) */}
       {!loading && (
-      <div className={`${card} overflow-x-auto`}>
-        <table className="w-full text-left text-sm tabular-nums">
-          <thead className="bg-soft text-primary">
-            <tr><th className="p-3">Worker</th><th className="p-3 text-right">Opening</th><th className="p-3 text-right">Earned</th><th className="p-3 text-right">Bonus</th><th className="p-3 text-right">Adv + Paid</th><th className="p-3 text-right">Ded</th><th className="p-3 text-right">Payable</th></tr>
-          </thead>
-          <tbody className="divide-y divide-line">
-            {lines.map(l => (
-              <tr key={l.worker_id}>
-                <td className="p-3 font-bold">{l.worker_name}</td>
-                <td className="p-3 text-right">{money(paiseToRupees(l.opening_paise))}</td>
-                <td className="p-3 text-right">{money(paiseToRupees(l.earned_paise))}</td>
-                <td className="p-3 text-right text-credit">{money(paiseToRupees(l.bonus_paise))}</td>
-                <td className="p-3 text-right">{money(paiseToRupees(l.advances_paise + l.payments_paise))}</td>
-                <td className="p-3 text-right">{money(paiseToRupees(l.deductions_paise))}</td>
-                <td className={`p-3 text-right font-extrabold ${l.payable_paise > 0 ? 'text-due' : 'text-credit'}`}>{money(paiseToRupees(l.payable_paise))}</td>
+        <div className={`${card} overflow-x-auto`}>
+          <table className="w-full text-left text-sm tabular-nums">
+            <thead className="bg-soft text-primary">
+              <tr>
+                <th className="p-3">{t(['मज़दूर', 'Worker'])}</th>
+                <th className="p-3 text-right" title={t(['पिछली अवधि से बचा हुआ', 'Unpaid balance from prior periods'])}>{t(['ओपनिंग', 'Opening'])}</th>
+                <th className="p-3 text-right">{t(['कमाई', 'Earned'])}</th>
+                <th className="p-3 text-right">{t(['बोनस', 'Bonus'])}</th>
+                <th className="p-3 text-right">{t(['पेशगी', 'Advance'])}</th>
+                <th className="p-3 text-right">{t(['भुगतान', 'Paid'])}</th>
+                <th className="p-3 text-right">{t(['कटौती', 'Deduction'])}</th>
+                <th className="p-3 text-right">{t(['देय', 'Payable'])}</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {lines.map(l => (
+                <tr key={l.worker_id}>
+                  <td className="p-3 font-bold">{l.worker_name}</td>
+                  <td className="p-3 text-right text-muted">{money(paiseToRupees(l.opening_paise))}</td>
+                  <td className="p-3 text-right">{money(paiseToRupees(l.earned_paise))}</td>
+                  <td className="p-3 text-right text-credit">{money(paiseToRupees(l.bonus_paise))}</td>
+                  <td className="p-3 text-right">{money(paiseToRupees(l.advances_paise))}</td>
+                  <td className="p-3 text-right">{money(paiseToRupees(l.payments_paise))}</td>
+                  <td className="p-3 text-right">{money(paiseToRupees(l.deductions_paise))}</td>
+                  <td className={`p-3 text-right font-extrabold ${l.payable_paise > 0 ? 'text-due' : 'text-credit'}`}>{money(paiseToRupees(l.payable_paise))}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
 
+      {/* ST-4: Saved Settlements Cards with total payable, status & owner Reopen */}
       {settlements.length > 0 && (
-        <section className={`${card} p-4`}>
-          <h2 className="mb-2 text-base font-bold text-primary">{t(['पिछले सेटलमेंट', 'Saved Settlements'])}</h2>
-          <ul className="divide-y divide-line text-sm">
+        <section className="space-y-2.5">
+          <h2 className="text-base font-extrabold text-primary">{t(['पिछले सेटलमेंट', 'Saved Settlements'])}</h2>
+          <div className="grid gap-3 sm:grid-cols-2">
             {settlements.map(s => (
-              <li key={s.id} className="flex items-center justify-between py-2">
-                <span><strong>{s.period_start}</strong> → <strong>{s.period_end}</strong></span>
-                <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold uppercase ${s.status === 'closed' ? 'bg-[#eaf5e9] text-credit' : 'bg-[#fff3d9] text-[#805100]'}`}>{s.status}</span>
-              </li>
+              <div key={s.id} className={`${card} flex flex-wrap items-center justify-between gap-3 p-4`}>
+                <div>
+                  <div className="font-bold text-primary">{s.period_start} → {s.period_end}</div>
+                  <div className="text-xs text-muted tabular-nums">
+                    {s.worker_count ?? 0} {t(['मज़दूर', 'workers'])}
+                    {s.total_payable_paise != null ? ` · ${money(paiseToRupees(s.total_payable_paise))}` : ''}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className={`rounded-full px-2.5 py-1 text-[11px] font-bold uppercase ${s.status === 'closed' ? 'bg-soft text-primary' : 'bg-[#fff3d9] text-[#805100]'}`}>
+                    {s.status === 'closed' ? t(['लॉक', 'Locked']) : t(['खुला', 'Open'])}
+                  </span>
+                  {canReopen && onReopen && s.status === 'closed' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const r = (window.prompt(en ? 'Reason to reopen settlement:' : 'सेटलमेंट दोबारा खोलने का कारण:') ?? '').trim()
+                        if (r.length >= 3) void onReopen(s.id, r)
+                      }}
+                      className="min-h-9 rounded-lg border border-due/40 px-2.5 text-xs font-bold text-due hover:bg-[#ffefed]"
+                    >
+                      {t(['खोलें', 'Reopen'])}
+                    </button>
+                  )}
+                </div>
+              </div>
             ))}
-          </ul>
+          </div>
         </section>
       )}
     </div>

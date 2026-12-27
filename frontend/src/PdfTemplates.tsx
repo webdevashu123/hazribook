@@ -442,7 +442,7 @@ export default function PdfTemplates({
                       <span className="rounded bg-[#ffefed] px-1.5 py-0.5 text-[#c62828]">A = Absent</span>
                     </div>
                   </div>
-                  <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-bold tabular-nums sm:grid-cols-11">
+                  <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-bold tabular-nums">
                     {monthDates.map(d => {
                       const val = statementDayMap.get(d)
                       return (
@@ -471,20 +471,20 @@ export default function PdfTemplates({
                         ))}
                         {(statement.totals?.pieceEarnedPaise ?? 0) > 0 && (
                           <tr>
-                            <td className="p-2">{t(['ठेका / पीस-रेट काम', 'Piece-rate work'])}</td>
+                            <td className="p-2">{t(['काम (ठेका / पीस-रेट)', 'Piece-rate work'])}</td>
                             <td className="p-2 text-right font-bold">{money(paiseToRupees(statement.totals.pieceEarnedPaise))}</td>
                           </tr>
                         )}
+                        <tr className="bg-[#edf2f7] font-bold">
+                          <td className="p-2">{t(['कुल कमाई (हाज़री + काम)', 'Total Earned (Hazri + Piece)'])}</td>
+                          <td className="p-2 text-right">{money(paiseToRupees(statement.totals?.earnedPaise ?? 0))}</td>
+                        </tr>
                         {(statement.totals?.bonusPaise ?? 0) > 0 && (
                           <tr className="text-[#2e7d32]">
                             <td className="p-2">{t(['बोनस', 'Bonus'])}</td>
                             <td className="p-2 text-right font-bold">+{money(paiseToRupees(statement.totals.bonusPaise))}</td>
                           </tr>
                         )}
-                        <tr className="bg-[#f7f5f2] font-extrabold">
-                          <td className="p-2">{t(['कुल कमाई', 'Total Earned'])}</td>
-                          <td className="p-2 text-right">{money(paiseToRupees((statement.totals?.earnedPaise ?? 0) + (statement.totals?.bonusPaise ?? 0)))}</td>
-                        </tr>
                       </tbody>
                     </table>
                   </div>
