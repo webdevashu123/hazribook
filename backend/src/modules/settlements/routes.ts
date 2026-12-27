@@ -63,56 +63,88 @@ async function computeSettlementPreview(
     wParams
   );
 
+  const workerIds = workersRes.rows.map((w) => w.id);
+  if (workerIds.length === 0) {
+    return {
+      period_start: periodStart,
+      period_end: periodEnd,
+      worker_count: 0,
+      total_payable_paise: 0,
+      lines: [],
+    };
+  }
+
+  // Batched SQL queries (6 total instead of 6*N!) — eliminates N+1 timeout risk
+  const [prevAttRes, prevPieceRes, prevTxnRes, curAttRes, curPieceRes, curTxnRes] = await Promise.all([
+    tx.query<{ worker_id: string; s: string }>(
+      `select worker_id, coalesce(sum(earned_paise), 0)::bigint as s from attendance
+       where org_id = $1 and worker_id = any($2::uuid[]) and work_date < $3::date and deleted_at is null
+       group by worker_id`,
+      [orgId, workerIds, periodStart]
+    ),
+    tx.query<{ worker_id: string; s: string }>(
+      `select worker_id, coalesce(sum(amount_paise), 0)::bigint as s from work_logs
+       where org_id = $1 and worker_id = any($2::uuid[]) and counts_for_pay and work_date < $3::date and deleted_at is null
+       group by worker_id`,
+      [orgId, workerIds, periodStart]
+    ),
+    tx.query<{ worker_id: string; s: string }>(
+      `select worker_id, coalesce(sum(case when direction = 'credit' then amount_paise else -amount_paise end), 0)::bigint as s
+       from transactions
+       where org_id = $1 and worker_id = any($2::uuid[]) and txn_date < $3::date and deleted_at is null
+       group by worker_id`,
+      [orgId, workerIds, periodStart]
+    ),
+    tx.query<{ worker_id: string; earned_paise: string }>(
+      `select worker_id, earned_paise from attendance
+       where org_id = $1 and worker_id = any($2::uuid[]) and work_date between $3::date and $4::date and deleted_at is null`,
+      [orgId, workerIds, periodStart, periodEnd]
+    ),
+    tx.query<{ worker_id: string; amount_paise: string }>(
+      `select worker_id, amount_paise from work_logs
+       where org_id = $1 and worker_id = any($2::uuid[]) and counts_for_pay and work_date between $3::date and $4::date and deleted_at is null`,
+      [orgId, workerIds, periodStart, periodEnd]
+    ),
+    tx.query<{ worker_id: string; type: any; direction: any; amount_paise: string }>(
+      `select worker_id, type, direction, amount_paise from transactions
+       where org_id = $1 and worker_id = any($2::uuid[]) and txn_date between $3::date and $4::date and deleted_at is null`,
+      [orgId, workerIds, periodStart, periodEnd]
+    ),
+  ]);
+
+  const openingMap = new Map<string, number>();
+  for (const r of prevAttRes.rows) openingMap.set(r.worker_id, (openingMap.get(r.worker_id) ?? 0) + Number(r.s));
+  for (const r of prevPieceRes.rows) openingMap.set(r.worker_id, (openingMap.get(r.worker_id) ?? 0) + Number(r.s));
+  for (const r of prevTxnRes.rows) openingMap.set(r.worker_id, (openingMap.get(r.worker_id) ?? 0) + Number(r.s));
+
+  const attMap = new Map<string, Array<{ earnedPaise: number }>>();
+  for (const r of curAttRes.rows) {
+    const arr = attMap.get(r.worker_id) ?? [];
+    arr.push({ earnedPaise: Number(r.earned_paise) });
+    attMap.set(r.worker_id, arr);
+  }
+  const pieceMap = new Map<string, number[]>();
+  for (const r of curPieceRes.rows) {
+    const arr = pieceMap.get(r.worker_id) ?? [];
+    arr.push(Number(r.amount_paise));
+    pieceMap.set(r.worker_id, arr);
+  }
+  const txnMap = new Map<string, Array<{ type: any; direction: any; amountPaise: number }>>();
+  for (const r of curTxnRes.rows) {
+    const arr = txnMap.get(r.worker_id) ?? [];
+    arr.push({ type: r.type, direction: r.direction, amountPaise: Number(r.amount_paise) });
+    txnMap.set(r.worker_id, arr);
+  }
+
   const lines = [];
   let totalPayablePaise = 0;
 
   for (const w of workersRes.rows) {
-    // Opening balance = everything BEFORE period_start
-    const prevAtt = await tx.query<{ s: string }>(
-      `select coalesce(sum(earned_paise), 0)::bigint as s from attendance
-       where org_id = $1 and worker_id = $2 and work_date < $3::date and deleted_at is null`,
-      [orgId, w.id, periodStart]
-    );
-    const prevPiece = await tx.query<{ s: string }>(
-      `select coalesce(sum(amount_paise), 0)::bigint as s from work_logs
-       where org_id = $1 and worker_id = $2 and counts_for_pay and work_date < $3::date and deleted_at is null`,
-      [orgId, w.id, periodStart]
-    );
-    const prevTxn = await tx.query<{ s: string }>(
-      `select coalesce(sum(case when direction = 'credit' then amount_paise else -amount_paise end), 0)::bigint as s
-       from transactions
-       where org_id = $1 and worker_id = $2 and txn_date < $3::date and deleted_at is null`,
-      [orgId, w.id, periodStart]
-    );
-    const openingPaise =
-      Number(prevAtt.rows[0].s) + Number(prevPiece.rows[0].s) + Number(prevTxn.rows[0].s);
-
-    // Period entries
-    const curAtt = await tx.query<{ earned_paise: string }>(
-      `select earned_paise from attendance
-       where org_id = $1 and worker_id = $2 and work_date between $3::date and $4::date and deleted_at is null`,
-      [orgId, w.id, periodStart, periodEnd]
-    );
-    const curPiece = await tx.query<{ amount_paise: string }>(
-      `select amount_paise from work_logs
-       where org_id = $1 and worker_id = $2 and counts_for_pay and work_date between $3::date and $4::date and deleted_at is null`,
-      [orgId, w.id, periodStart, periodEnd]
-    );
-    const curTxn = await tx.query<{ type: any; direction: any; amount_paise: string }>(
-      `select type, direction, amount_paise from transactions
-       where org_id = $1 and worker_id = $2 and txn_date between $3::date and $4::date and deleted_at is null`,
-      [orgId, w.id, periodStart, periodEnd]
-    );
-
     const summary = summarizeWorkerPeriod({
-      openingPaise,
-      attendanceRows: curAtt.rows.map((x) => ({ earnedPaise: Number(x.earned_paise) })),
-      pieceEarningsPaise: curPiece.rows.map((x) => Number(x.amount_paise)),
-      transactions: curTxn.rows.map((x) => ({
-        type: x.type,
-        direction: x.direction,
-        amountPaise: Number(x.amount_paise),
-      })),
+      openingPaise: openingMap.get(w.id) ?? 0,
+      attendanceRows: attMap.get(w.id) ?? [],
+      pieceEarningsPaise: pieceMap.get(w.id) ?? [],
+      transactions: txnMap.get(w.id) ?? [],
     });
 
     totalPayablePaise += summary.payablePaise;

@@ -507,15 +507,9 @@ router.post(
         };
 
         const exportId = newId();
-        await tx.query(
-          `insert into exports (id, org_id, report_type, params, payload, whatsapp_message, status, created_by)
-           values ($1, $2, 'worker_statement', $3::jsonb, $4::jsonb, $5, 'ready', $6)`,
-          [exportId, req.auth!.orgId, JSON.stringify(b), JSON.stringify(payload), whatsappMessage, req.auth!.userId]
-        );
-
         return { export_id: exportId, status: 'ready', whatsapp_message: whatsappMessage, statement: payload };
       });
-      res.status(201).json(data);
+      res.status(200).json(data);
     } catch (err) {
       next(err);
     }
@@ -917,14 +911,9 @@ router.post(
           daily_totals: dailyTotals,
           workers,
         };
-        await tx.query(
-          `insert into exports (id, org_id, report_type, params, payload, whatsapp_message, status, created_by)
-           values ($1, $2, 'site_summary', $3::jsonb, $4::jsonb, $5, 'ready', $6)`,
-          [exportId, req.auth!.orgId, JSON.stringify(b), JSON.stringify(payload), whatsappMessage, req.auth!.userId]
-        );
         return { export_id: exportId, status: 'ready', whatsapp_message: whatsappMessage, summary: payload };
       });
-      res.status(201).json(data);
+      res.status(200).json(data);
     } catch (err) {
       next(err);
     }
@@ -1216,14 +1205,9 @@ router.post(
           rows: finalRows,
         };
         const exportId = newId();
-        await tx.query(
-          `insert into exports (id, org_id, report_type, params, payload, status, created_by)
-           values ($1, $2, 'muster_roll', $3::jsonb, $4::jsonb, 'ready', $5)`,
-          [exportId, req.auth!.orgId, JSON.stringify(b), JSON.stringify(payload), req.auth!.userId]
-        );
         return { export_id: exportId, status: 'ready', muster_roll: payload };
       });
-      res.status(201).json(data);
+      res.status(200).json(data);
     } catch (err) {
       next(err);
     }
@@ -1254,14 +1238,9 @@ router.post(
           to_collect: lenaHai.map((r) => ({ ...r, balance_paise: Number(r.balance_paise) })),
         };
         const exportId = newId();
-        await tx.query(
-          `insert into exports (id, org_id, report_type, payload, status, created_by)
-           values ($1, $2, 'outstanding', $3::jsonb, 'ready', $4)`,
-          [exportId, req.auth!.orgId, JSON.stringify(payload), req.auth!.userId]
-        );
         return { export_id: exportId, status: 'ready', report: payload };
       });
-      res.status(201).json(data);
+      res.status(200).json(data);
     } catch (err) {
       next(err);
     }
@@ -1304,14 +1283,9 @@ router.post(
           current_balance_paise: Number(balRes.rows[0]?.balance_paise ?? 0),
         };
         const exportId = newId();
-        await tx.query(
-          `insert into exports (id, org_id, report_type, params, payload, status, created_by)
-           values ($1, $2, 'payment_receipt', $3::jsonb, $4::jsonb, 'ready', $5)`,
-          [exportId, req.auth!.orgId, JSON.stringify(b), JSON.stringify(payload), req.auth!.userId]
-        );
         return { export_id: exportId, status: 'ready', receipt: payload };
       });
-      res.status(201).json(data);
+      res.status(200).json(data);
     } catch (err) {
       next(err);
     }

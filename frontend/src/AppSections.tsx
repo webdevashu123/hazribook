@@ -502,7 +502,7 @@ export function WorkSection({
       </div>
 
       <form onSubmit={submit} className={`${card} space-y-3 p-4`}>
-        <div className="grid gap-3 sm:grid-cols-[1.2fr_1fr_0.8fr_1.2fr_auto] sm:items-end">
+        <div className="grid gap-3 sm:grid-cols-[1.2fr_1fr_0.8fr_1.2fr] sm:items-end">
           <label className="grid gap-1 text-sm font-semibold">
             {t(['मज़दूर', 'Worker'])}
             <select value={workerId} onChange={e => setWorkerId(e.target.value)} className="min-h-11">
@@ -523,17 +523,19 @@ export function WorkSection({
             {t(['नोट', 'Note'])}
             <input className={field} value={note} onChange={e => setNote(e.target.value)} placeholder="2nd floor..." />
           </label>
-          <button type="submit" disabled={busy || !workerId || !typeId} className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-navy px-5 font-bold text-white hover:bg-[#294c78] disabled:opacity-50">{busy ? <ActionSpinner /> : '+'}{' '}{t(['जोड़ें', 'Log'])}</button>
         </div>
-        <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-paper px-3 py-2 text-xs font-bold text-primary">
-          <input type="checkbox" checked={countsForPay} onChange={e => setCountsForPay(e.target.checked)} className="size-4 accent-navy" />
-          <span>{t(['हिसाब में जोड़ें', 'Include in earnings'])}</span>
-          {selectedType && Number(qty) > 0 && (
-            <span className="ml-1 rounded-full bg-soft px-2 py-0.5 tabular-nums text-navy">
-              {countsForPay ? '+' : ''}{money(Math.round(Number(qty) * paiseToRupees(selectedType.default_rate_paise) * 100) / 100)}
-            </span>
-          )}
-        </label>
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-paper px-3 py-2 text-xs font-bold text-primary">
+            <input type="checkbox" checked={countsForPay} onChange={e => setCountsForPay(e.target.checked)} className="size-4 accent-navy" />
+            <span>{t(['हिसाब में जोड़ें', 'Include in earnings'])}</span>
+            {selectedType && Number(qty) > 0 && (
+              <span className="ml-1 rounded-full bg-soft px-2 py-0.5 tabular-nums text-navy">
+                {countsForPay ? '+' : ''}{money(Math.round(Number(qty) * paiseToRupees(selectedType.default_rate_paise) * 100) / 100)}
+              </span>
+            )}
+          </label>
+          <button type="submit" disabled={busy || !workerId || !typeId} className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-navy px-6 font-bold text-white hover:bg-[#294c78] disabled:opacity-50 sm:w-auto">{busy ? <ActionSpinner /> : '+'}{' '}{t(['जोड़ें', 'Log'])}</button>
+        </div>
       </form>
 
       {busy && <WorkBrickLoader en={en} />}
@@ -686,32 +688,61 @@ export function PaisaSection({
               {list.map(tx => {
                 const isCredit = tx.direction === 'credit'
                 return (
-                  <div key={tx.id} className={`flex items-start justify-between gap-3 p-3.5 ${tx.is_reversed ? 'opacity-55 line-through' : ''}`}>
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="rounded-md bg-soft px-2 py-0.5 text-[11px] font-bold text-primary">{typeLabel(tx.type)}</span>
-                        {tx.mode && <span className="text-[10px] font-bold uppercase text-muted">{tx.mode}</span>}
-                      </div>
-                      <div className="truncate font-bold text-ink">{tx.worker_name}</div>
-                      {tx.note && <div className="truncate text-xs text-muted">{tx.note}</div>}
-                    </div>
-                    <div className="shrink-0 text-right">
-                      <div className={`text-base font-extrabold tabular-nums ${isCredit ? 'text-credit' : 'text-due'}`}>
-                        {isCredit ? '+' : '−'}{money(paiseToRupees(tx.amount_paise))}
-                      </div>
-                      {canRecord && tx.type !== 'opening' && tx.type !== 'reversal' && !tx.is_reversed && (
-                        <div className="mt-1.5 flex items-center justify-end gap-2">
-                          {onEditTxn && (
-                            <button type="button" onClick={() => onEditTxn(tx)} className="rounded-md border border-line bg-surface px-2 py-0.5 text-[11px] font-bold text-primary hover:bg-soft">
-                              {t(['बदलें', 'Edit'])}
-                            </button>
-                          )}
-                          <button type="button" onClick={() => { setReversingId(tx.id); setReason('') }} className="text-[11px] font-bold text-due underline">
-                            {t(['उलटें', 'Reverse'])}
-                          </button>
+                  <div key={tx.id} className={`p-3.5 ${tx.is_reversed ? 'opacity-55 line-through' : ''}`}>
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="rounded-md bg-soft px-2 py-0.5 text-[11px] font-bold text-primary">{typeLabel(tx.type)}</span>
+                          {tx.mode && <span className="text-[10px] font-bold uppercase text-muted">{tx.mode}</span>}
                         </div>
-                      )}
+                        <div className="truncate font-bold text-ink">{tx.worker_name}</div>
+                        {tx.note && <div className="truncate text-xs text-muted">{tx.note}</div>}
+                      </div>
+                      <div className="shrink-0 text-right">
+                        <div className={`text-base font-extrabold tabular-nums ${isCredit ? 'text-credit' : 'text-due'}`}>
+                          {isCredit ? '+' : '−'}{money(paiseToRupees(tx.amount_paise))}
+                        </div>
+                        {canRecord && tx.type !== 'opening' && tx.type !== 'reversal' && !tx.is_reversed && reversingId !== tx.id && (
+                          <div className="mt-1.5 flex items-center justify-end gap-2">
+                            {onEditTxn && (
+                              <button type="button" onClick={() => onEditTxn(tx)} className="rounded-md border border-line bg-surface px-2 py-0.5 text-[11px] font-bold text-primary hover:bg-soft">
+                                {t(['बदलें', 'Edit'])}
+                              </button>
+                            )}
+                            <button type="button" onClick={() => { setReversingId(tx.id); setReason('') }} className="text-[11px] font-bold text-due underline">
+                              {t(['उलटें', 'Reverse'])}
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </div>
+                    {canRecord && reversingId === tx.id && (
+                      <div className="mt-2.5 flex items-center gap-1.5 rounded-xl bg-paper p-2">
+                        <input
+                          autoFocus
+                          className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-surface px-2.5 text-xs focus:border-navy focus:outline-none"
+                          placeholder={t(['उलटने का कारण लिखें…', 'Reason to reverse…'])}
+                          value={reason}
+                          onChange={e => setReason(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          disabled={!reason.trim() || reverseBusy}
+                          onClick={() => void submitReverse(tx.id)}
+                          className="h-9 shrink-0 rounded-lg bg-due px-3 text-xs font-bold text-white disabled:opacity-50"
+                        >
+                          {t(['हाँ', 'OK'])}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setReversingId(null)}
+                          className="grid size-9 shrink-0 place-items-center rounded-lg border border-line bg-surface text-xs font-bold text-primary"
+                          aria-label={t(['रद्द करें', 'Cancel'])}
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )
               })}
@@ -729,7 +760,15 @@ export function PaisaSection({
         ) : (
           <table className="w-full text-left text-sm tabular-nums">
             <thead className="bg-soft text-primary">
-              <tr><th className="p-3">Date</th><th className="p-3">Worker</th><th className="p-3">Type</th><th className="p-3">Mode</th><th className="p-3 text-right">Amount</th><th className="p-3">Note</th><th className="p-3 text-right">Action</th></tr>
+              <tr>
+                <th className="p-3">{t(['तारीख', 'Date'])}</th>
+                <th className="p-3">{t(['मज़दूर', 'Worker'])}</th>
+                <th className="p-3">{t(['प्रकार', 'Type'])}</th>
+                <th className="p-3">{t(['माध्यम', 'Mode'])}</th>
+                <th className="p-3 text-right">{t(['रकम', 'Amount'])}</th>
+                <th className="p-3">{t(['नोट', 'Note'])}</th>
+                <th className="p-3 text-right">{t(['कार्रवाई', 'Action'])}</th>
+              </tr>
             </thead>
             <tbody className="divide-y divide-line">
               {visible.map(tx => {
@@ -738,7 +777,7 @@ export function PaisaSection({
                   <tr key={tx.id} className={`hover:bg-paper/60 ${tx.is_reversed ? 'opacity-55 line-through' : ''}`}>
                     <td className="p-3 text-muted">{tx.txn_date}</td>
                     <td className="p-3 font-bold">{tx.worker_name}</td>
-                    <td className="p-3 capitalize">{tx.type}</td>
+                    <td className="p-3">{typeLabel(tx.type)}</td>
                     <td className="p-3 uppercase text-xs text-muted">{tx.mode ?? '—'}</td>
                     <td className={`p-3 text-right font-extrabold ${isCredit ? 'text-credit' : 'text-due'}`}>{isCredit ? '+' : '−'}{money(paiseToRupees(tx.amount_paise))}</td>
                     <td className="p-3 text-muted">{tx.note ?? ''}</td>

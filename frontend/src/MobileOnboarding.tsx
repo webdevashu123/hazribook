@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import type { FormEvent } from 'react'
+import type { FormEvent, ReactNode } from 'react'
 import { Action, Avatar, Bilingual, card, copyAt, field, iconButton } from './HazriControls'
 import { business, money, sites } from './hazri-data'
 import type { Copy } from './hazri-data'
@@ -11,7 +11,21 @@ const validMobile = (value: string) => /^(?:\+91[\s-]?)?[6-9]\d{9}$/.test(value)
 const validAccount = (value: string) => validMobile(value) || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
 const nextLabel: Copy = ['जारी रखें', 'Continue']
 
-export function WorkerForm({ en, onSave, onLater, seed }: { en: boolean; onSave: (worker: NewWorker) => void; onLater?: () => void; seed?: NewWorker }) {
+export function WorkerForm({
+  en,
+  onSave,
+  onLater,
+  seed,
+  isMonthly,
+  extraBeforeSubmit,
+}: {
+  en: boolean
+  onSave: (worker: NewWorker) => void
+  onLater?: () => void
+  seed?: NewWorker
+  isMonthly?: boolean
+  extraBeforeSubmit?: ReactNode
+}) {
   const id = useId()
   const [errors, setErrors] = useState<WorkerErrors>({})
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -33,12 +47,13 @@ export function WorkerForm({ en, onSave, onLater, seed }: { en: boolean; onSave:
     {([
       { key: 'name', title: ['मज़दूर का नाम', 'Worker name'], type: 'text', example: 'Ramesh Kumar' },
       { key: 'mobile', title: ['मोबाइल नंबर', 'Mobile number'], type: 'tel', example: '+91 98765 43210' },
-      { key: 'rate', title: ['रोज़ की दर (₹)', 'Daily rate (₹)'], type: 'number', example: '600' },
+      { key: 'rate', title: (isMonthly ? ['मासिक वेतन (₹)', 'Monthly salary (₹)'] : ['रोज़ की दर (₹)', 'Daily rate (₹)']) as Copy, type: 'number', example: isMonthly ? '18000' : '600' },
     ] as const).map(({key, title, type, example}) => <div key={key}>
       <label htmlFor={`${id}-${key}`} className="mb-1 block text-sm font-semibold"><Bilingual text={title} en={en} inline/></label>
       <input id={`${id}-${key}`} name={key} type={type} className={`${field} ${errors[key] ? 'border-due' : ''}`} defaultValue={seed?.[key]} placeholder={example} autoComplete="off" aria-invalid={!!errors[key]} aria-describedby={errors[key] ? `${id}-${key}-error` : undefined} {...(key === 'rate' ? { min: '0.01', max: 100000, step: '0.01' } : { maxLength: key === 'name' ? 60 : 16 })}/>
       {errors[key] && <p role="alert" id={`${id}-${key}-error`} className="mt-1 text-sm text-due">{copyAt(en, errors[key])}</p>}
     </div>)}
+    {extraBeforeSubmit}
     <Action type="submit"><Bilingual text={['मज़दूर जोड़ें', 'Add worker']} en={en} secondary="text-inherit"/></Action>
     {onLater && <div className="text-center"><Action kind="text" onClick={onLater}><Bilingual text={['बाद में जोड़ें', 'Add later']} en={en}/></Action></div>}
   </form>

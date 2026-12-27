@@ -385,7 +385,7 @@ describe('HazriBook API v1 Integration (Real PostgreSQL via PGlite, NO OTP)', ()
         period_end: '2026-12-31',
       },
     });
-    assert.equal(stmt.status, 201);
+    assert.equal(stmt.status, 200);
     assert.equal(stmt.body.statement.totals.balancePaise, 230000); // 1800 + 500 bonus
     assert.ok(stmt.body.whatsapp_message.includes('Bonus: +₹500'));
     assert.ok(stmt.body.whatsapp_message.includes('Baaki (Dena hai): ₹2,300'));

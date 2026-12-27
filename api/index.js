@@ -4375,32 +4375,67 @@ var require_routes8 = __commonJS({
         wWhere.push(`exists (select 1 from worker_sites ws where ws.worker_id = w.id and ws.site_id = $${wParams.length} and ws.deleted_at is null)`);
       }
       const workersRes = await tx.query(`select w.id, w.name, w.category from workers w where ${wWhere.join(" and ")} order by w.name asc`, wParams);
+      const workerIds = workersRes.rows.map((w) => w.id);
+      if (workerIds.length === 0) {
+        return {
+          period_start: periodStart,
+          period_end: periodEnd,
+          worker_count: 0,
+          total_payable_paise: 0,
+          lines: []
+        };
+      }
+      const [prevAttRes, prevPieceRes, prevTxnRes, curAttRes, curPieceRes, curTxnRes] = await Promise.all([
+        tx.query(`select worker_id, coalesce(sum(earned_paise), 0)::bigint as s from attendance
+       where org_id = $1 and worker_id = any($2::uuid[]) and work_date < $3::date and deleted_at is null
+       group by worker_id`, [orgId, workerIds, periodStart]),
+        tx.query(`select worker_id, coalesce(sum(amount_paise), 0)::bigint as s from work_logs
+       where org_id = $1 and worker_id = any($2::uuid[]) and counts_for_pay and work_date < $3::date and deleted_at is null
+       group by worker_id`, [orgId, workerIds, periodStart]),
+        tx.query(`select worker_id, coalesce(sum(case when direction = 'credit' then amount_paise else -amount_paise end), 0)::bigint as s
+       from transactions
+       where org_id = $1 and worker_id = any($2::uuid[]) and txn_date < $3::date and deleted_at is null
+       group by worker_id`, [orgId, workerIds, periodStart]),
+        tx.query(`select worker_id, earned_paise from attendance
+       where org_id = $1 and worker_id = any($2::uuid[]) and work_date between $3::date and $4::date and deleted_at is null`, [orgId, workerIds, periodStart, periodEnd]),
+        tx.query(`select worker_id, amount_paise from work_logs
+       where org_id = $1 and worker_id = any($2::uuid[]) and counts_for_pay and work_date between $3::date and $4::date and deleted_at is null`, [orgId, workerIds, periodStart, periodEnd]),
+        tx.query(`select worker_id, type, direction, amount_paise from transactions
+       where org_id = $1 and worker_id = any($2::uuid[]) and txn_date between $3::date and $4::date and deleted_at is null`, [orgId, workerIds, periodStart, periodEnd])
+      ]);
+      const openingMap = /* @__PURE__ */ new Map();
+      for (const r of prevAttRes.rows)
+        openingMap.set(r.worker_id, (openingMap.get(r.worker_id) ?? 0) + Number(r.s));
+      for (const r of prevPieceRes.rows)
+        openingMap.set(r.worker_id, (openingMap.get(r.worker_id) ?? 0) + Number(r.s));
+      for (const r of prevTxnRes.rows)
+        openingMap.set(r.worker_id, (openingMap.get(r.worker_id) ?? 0) + Number(r.s));
+      const attMap = /* @__PURE__ */ new Map();
+      for (const r of curAttRes.rows) {
+        const arr = attMap.get(r.worker_id) ?? [];
+        arr.push({ earnedPaise: Number(r.earned_paise) });
+        attMap.set(r.worker_id, arr);
+      }
+      const pieceMap = /* @__PURE__ */ new Map();
+      for (const r of curPieceRes.rows) {
+        const arr = pieceMap.get(r.worker_id) ?? [];
+        arr.push(Number(r.amount_paise));
+        pieceMap.set(r.worker_id, arr);
+      }
+      const txnMap = /* @__PURE__ */ new Map();
+      for (const r of curTxnRes.rows) {
+        const arr = txnMap.get(r.worker_id) ?? [];
+        arr.push({ type: r.type, direction: r.direction, amountPaise: Number(r.amount_paise) });
+        txnMap.set(r.worker_id, arr);
+      }
       const lines = [];
       let totalPayablePaise = 0;
       for (const w of workersRes.rows) {
-        const prevAtt = await tx.query(`select coalesce(sum(earned_paise), 0)::bigint as s from attendance
-       where org_id = $1 and worker_id = $2 and work_date < $3::date and deleted_at is null`, [orgId, w.id, periodStart]);
-        const prevPiece = await tx.query(`select coalesce(sum(amount_paise), 0)::bigint as s from work_logs
-       where org_id = $1 and worker_id = $2 and counts_for_pay and work_date < $3::date and deleted_at is null`, [orgId, w.id, periodStart]);
-        const prevTxn = await tx.query(`select coalesce(sum(case when direction = 'credit' then amount_paise else -amount_paise end), 0)::bigint as s
-       from transactions
-       where org_id = $1 and worker_id = $2 and txn_date < $3::date and deleted_at is null`, [orgId, w.id, periodStart]);
-        const openingPaise = Number(prevAtt.rows[0].s) + Number(prevPiece.rows[0].s) + Number(prevTxn.rows[0].s);
-        const curAtt = await tx.query(`select earned_paise from attendance
-       where org_id = $1 and worker_id = $2 and work_date between $3::date and $4::date and deleted_at is null`, [orgId, w.id, periodStart, periodEnd]);
-        const curPiece = await tx.query(`select amount_paise from work_logs
-       where org_id = $1 and worker_id = $2 and counts_for_pay and work_date between $3::date and $4::date and deleted_at is null`, [orgId, w.id, periodStart, periodEnd]);
-        const curTxn = await tx.query(`select type, direction, amount_paise from transactions
-       where org_id = $1 and worker_id = $2 and txn_date between $3::date and $4::date and deleted_at is null`, [orgId, w.id, periodStart, periodEnd]);
         const summary = (0, engine_1.summarizeWorkerPeriod)({
-          openingPaise,
-          attendanceRows: curAtt.rows.map((x) => ({ earnedPaise: Number(x.earned_paise) })),
-          pieceEarningsPaise: curPiece.rows.map((x) => Number(x.amount_paise)),
-          transactions: curTxn.rows.map((x) => ({
-            type: x.type,
-            direction: x.direction,
-            amountPaise: Number(x.amount_paise)
-          }))
+          openingPaise: openingMap.get(w.id) ?? 0,
+          attendanceRows: attMap.get(w.id) ?? [],
+          pieceEarningsPaise: pieceMap.get(w.id) ?? [],
+          transactions: txnMap.get(w.id) ?? []
         });
         totalPayablePaise += summary.payablePaise;
         lines.push({
@@ -5562,11 +5597,9 @@ var require_routes9 = __commonJS({
             }))
           };
           const exportId = (0, crypto_1.newId)();
-          await tx.query(`insert into exports (id, org_id, report_type, params, payload, whatsapp_message, status, created_by)
-           values ($1, $2, 'worker_statement', $3::jsonb, $4::jsonb, $5, 'ready', $6)`, [exportId, req.auth.orgId, JSON.stringify(b), JSON.stringify(payload), whatsappMessage, req.auth.userId]);
           return { export_id: exportId, status: "ready", whatsapp_message: whatsappMessage, statement: payload };
         });
-        res.status(201).json(data);
+        res.status(200).json(data);
       } catch (err) {
         next(err);
       }
@@ -5882,11 +5915,9 @@ var require_routes9 = __commonJS({
             daily_totals: dailyTotals,
             workers
           };
-          await tx.query(`insert into exports (id, org_id, report_type, params, payload, whatsapp_message, status, created_by)
-           values ($1, $2, 'site_summary', $3::jsonb, $4::jsonb, $5, 'ready', $6)`, [exportId, req.auth.orgId, JSON.stringify(b), JSON.stringify(payload), whatsappMessage, req.auth.userId]);
           return { export_id: exportId, status: "ready", whatsapp_message: whatsappMessage, summary: payload };
         });
-        res.status(201).json(data);
+        res.status(200).json(data);
       } catch (err) {
         next(err);
       }
@@ -6112,11 +6143,9 @@ var require_routes9 = __commonJS({
             rows: finalRows
           };
           const exportId = (0, crypto_1.newId)();
-          await tx.query(`insert into exports (id, org_id, report_type, params, payload, status, created_by)
-           values ($1, $2, 'muster_roll', $3::jsonb, $4::jsonb, 'ready', $5)`, [exportId, req.auth.orgId, JSON.stringify(b), JSON.stringify(payload), req.auth.userId]);
           return { export_id: exportId, status: "ready", muster_roll: payload };
         });
-        res.status(201).json(data);
+        res.status(200).json(data);
       } catch (err) {
         next(err);
       }
@@ -6138,11 +6167,9 @@ var require_routes9 = __commonJS({
             to_collect: lenaHai.map((r) => ({ ...r, balance_paise: Number(r.balance_paise) }))
           };
           const exportId = (0, crypto_1.newId)();
-          await tx.query(`insert into exports (id, org_id, report_type, payload, status, created_by)
-           values ($1, $2, 'outstanding', $3::jsonb, 'ready', $4)`, [exportId, req.auth.orgId, JSON.stringify(payload), req.auth.userId]);
           return { export_id: exportId, status: "ready", report: payload };
         });
-        res.status(201).json(data);
+        res.status(200).json(data);
       } catch (err) {
         next(err);
       }
@@ -6173,11 +6200,9 @@ var require_routes9 = __commonJS({
             current_balance_paise: Number(balRes.rows[0]?.balance_paise ?? 0)
           };
           const exportId = (0, crypto_1.newId)();
-          await tx.query(`insert into exports (id, org_id, report_type, params, payload, status, created_by)
-           values ($1, $2, 'payment_receipt', $3::jsonb, $4::jsonb, 'ready', $5)`, [exportId, req.auth.orgId, JSON.stringify(b), JSON.stringify(payload), req.auth.userId]);
           return { export_id: exportId, status: "ready", receipt: payload };
         });
-        res.status(201).json(data);
+        res.status(200).json(data);
       } catch (err) {
         next(err);
       }

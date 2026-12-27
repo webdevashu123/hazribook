@@ -14,7 +14,7 @@ import PdfTemplates from './PdfTemplates'
 import { WorkerForm } from './MobileOnboarding'
 import type { NewWorker } from './MobileOnboarding'
 import { apiFetch, clearTokens, flushOutbox, getAccessToken, getOutbox, todayIST } from './lib/api'
-import { mapApiWorker, monthBoundsOf, rupeesToPaise } from './lib/types'
+import { mapApiWorker, monthBoundsOf, paiseToRupees, rupeesToPaise } from './lib/types'
 import type {
   ApiInvite,
   ApiMember,
@@ -404,14 +404,19 @@ export default function App() {
   const copyYesterdayFromApi = async () => {
     if (!activeSiteId) return
     try {
-      await apiFetch('/attendance/copy', {
+      const res = await apiFetch<{ copied?: number; count?: number }>('/attendance/copy', {
         method: 'POST',
         body: { site_id: activeSiteId, from_date: moveDay(day, -1), to_date: day },
       })
+      const copied = res?.copied ?? res?.count
+      if (copied === 0) {
+        showToast(en ? 'No attendance found for yesterday to copy' : 'कल की कोई हाज़री नहीं मिली', 'err')
+        return
+      }
       showToast(en ? 'Copied yesterday’s Hazri' : 'कल की हाज़री कॉपी हो गई')
       await loadSiteData(activeSiteId, day)
     } catch (err: any) {
-      showToast(err?.message ?? 'No yesterday attendance found', 'err')
+      showToast(err?.message ?? (en ? 'No yesterday attendance found' : 'कल की कोई हाज़री नहीं मिली'), 'err')
     }
   }
 
@@ -439,6 +444,7 @@ export default function App() {
         },
       })
       workerDialog.current?.close()
+      setWorkerCategory('labour')
       showToast(en ? `Added ${entry.name}` : `${entry.name} जुड़ गए`)
       await loadSiteData(activeSiteId, day)
     } catch (err: any) {
@@ -560,6 +566,7 @@ export default function App() {
       cashDialog.current?.close()
       setAmount('')
       setPayNote('')
+      setPayMode('cash')
       setPayWorkerIdx(null)
       showToast(en ? `Recorded ${money(val)} for ${t(w.name)}` : `${t(w.name)} — ${money(val)} दर्ज हुआ`)
       if (activeSiteId) await loadSiteData(activeSiteId, day)
@@ -926,8 +933,8 @@ export default function App() {
               sync={syncState}
               onRetry={() => activeSiteId && void loadSiteData(activeSiteId, day)}
               onMarkHazri={() => switchView('attendance')}
-              onPay={idx => { setPayWorkerIdx(idx ?? null); setAmount(''); setTransaction('payment'); setPayNote(''); setPayDate(todayIST()); cashDialog.current?.showModal() }}
-              onAddWorker={() => { setWorkerFormKey(k => k + 1); workerDialog.current?.showModal() }}
+              onPay={idx => { setPayWorkerIdx(idx ?? null); setAmount(''); setTransaction('payment'); setPayMode('cash'); setPayNote(''); setPayDate(todayIST()); cashDialog.current?.showModal() }}
+              onAddWorker={() => { setWorkerCategory('labour'); setWorkerFormKey(k => k + 1); workerDialog.current?.showModal() }}
               onOpenReports={() => { setReportInitialTab(undefined); switchView('reports') }}
               onOpenWork={() => switchView('work')}
               onOpenWorker={idx => { setPayWorkerIdx(idx); setAmount(''); setTransaction('payment'); cashDialog.current?.showModal() }}
@@ -963,9 +970,9 @@ export default function App() {
               canAdd={session.permissions.canAddWorker}
               canViewMoney={session.permissions.canViewRatesAndBalances}
               canPay={session.permissions.canRecordMoney}
-              onAddWorker={() => { setWorkerFormKey(k => k + 1); workerDialog.current?.showModal() }}
+              onAddWorker={() => { setWorkerCategory('labour'); setWorkerFormKey(k => k + 1); workerDialog.current?.showModal() }}
               onEditWorker={openEditWorker}
-              onPay={idx => { setPayWorkerIdx(idx); setAmount(''); setTransaction('payment'); cashDialog.current?.showModal() }}
+              onPay={idx => { setPayWorkerIdx(idx); setAmount(''); setTransaction('payment'); setPayMode('cash'); setPayNote(''); setPayDate(todayIST()); cashDialog.current?.showModal() }}
               onOpenReport={apiId => { setReportWorkerApiId(apiId); switchView('reports') }}
               onArchiveWorker={archiveWorker}
             />
@@ -986,7 +993,7 @@ export default function App() {
               txns={txns}
               loading={!siteDataReady || dataLoading}
               canRecord={session.permissions.canRecordMoney}
-              onOpenKeypad={idx => { setPayWorkerIdx(idx); setAmount(''); setTransaction('payment'); setPayNote(''); setPayDate(todayIST()); cashDialog.current?.showModal() }}
+              onOpenKeypad={idx => { setPayWorkerIdx(idx); setAmount(''); setTransaction('payment'); setPayMode('cash'); setPayNote(''); setPayDate(todayIST()); cashDialog.current?.showModal() }}
               onEditTxn={openEditTxn}
               onReverse={reverseTxn}
             />
@@ -1445,13 +1452,12 @@ export default function App() {
           <h2 className="text-xl font-extrabold text-primary">{t(['नया मज़दूर', 'New worker'])}</h2>
           <button className={iconButton} onClick={() => workerDialog.current?.close()} aria-label={t(['बंद करें', 'Close'])}><Icon name="x" /></button>
         </div>
-        <WorkerForm key={workerFormKey} en={en} onSave={entry => void saveNewWorker(entry)} />
-        <details className="rounded-xl border border-line bg-paper p-3">
-          <summary className="cursor-pointer text-sm font-bold text-primary">
-            {t(['और जानकारी (श्रेणी)', 'More details (category)'])}
-          </summary>
-          <div className="mt-3">
-            <label className="grid gap-1 text-xs font-semibold">
+        <WorkerForm
+          key={workerFormKey}
+          en={en}
+          isMonthly={workerCategory === 'staff'}
+          extraBeforeSubmit={
+            <label className="grid gap-1 text-sm font-semibold">
               {t(['श्रेणी', 'Category'])}
               <select value={workerCategory} onChange={e => setWorkerCategory(e.target.value as 'labour' | 'skilled' | 'staff')} className="min-h-11 text-sm">
                 <option value="labour">{t(['मज़दूर', 'Labour'])}</option>
@@ -1459,8 +1465,9 @@ export default function App() {
                 <option value="staff">{t(['स्टाफ़ (मासिक)', 'Staff (Monthly)'])}</option>
               </select>
             </label>
-          </div>
-        </details>
+          }
+          onSave={entry => void saveNewWorker(entry)}
+        />
       </dialog>
 
       {/* Edit Worker Dialog */}

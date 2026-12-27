@@ -3,6 +3,7 @@ import { Avatar, card, copyAt, DateStrip, Empty, statusOptions } from './HazriCo
 import { dateCopy, money, moveDay, roles } from './hazri-data'
 import type { Copy, Hazri, Worker } from './hazri-data'
 import { ActionSpinner, HazriStampLoader } from './Loaders'
+import { todayIST } from './lib/api'
 
 export type HazriCrewWorker = Worker & { id: number }
 
@@ -301,10 +302,10 @@ export default function InlineHazriSheet({
         <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_280px]">
           <div className="space-y-2.5">
             {/* HZ-1 / HZ-8: COMPACT STICKY TOP (~96px on mobile so >= 3 worker rows visible above the fold!) */}
-            <div className="sticky top-0 z-10 -mx-4 border-b border-line bg-paper/95 px-4 py-2 backdrop-blur sm:mx-0 sm:rounded-xl sm:border sm:bg-surface sm:px-3 sm:py-2.5 sm:shadow-card">
-              <div className="flex items-center gap-2">
+            <div className="sticky top-0 z-10 -mx-3 border-b border-line bg-paper/95 px-3 py-2 backdrop-blur sm:mx-0 sm:rounded-xl sm:border sm:bg-surface sm:px-3 sm:py-2.5 sm:shadow-card">
+              <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
                 <div className="min-w-0 flex-1">
-                  <DateStrip day={day} onChange={d => { setDraft({}); setSavedCard(null); onDay(d) }} en={en} />
+                  <DateStrip day={day} maxDate={todayIST()} onChange={d => { setDraft({}); setSavedCard(null); onDay(d) }} en={en} />
                 </div>
                 <button
                   type="button"
@@ -450,7 +451,7 @@ export default function InlineHazriSheet({
 
                           {/* Row Bottom / Right: 5 EQUAL 48px DISTINCTLY-COLOURED PILLS (long-press for custom 0–5) */}
                           <div
-                            className="grid w-full grid-cols-5 gap-1.5 md:w-[300px] md:flex-none"
+                            className="grid w-full min-w-0 grid-cols-5 gap-1 sm:gap-1.5 md:w-[300px] md:flex-none"
                             role="group"
                             aria-label={`Hazri for ${t(w.name)}`}
                           >

@@ -158,8 +158,8 @@ export default function AuthGate({
   return (
     <div className="grid min-h-screen place-items-center bg-paper px-4 py-6 text-ink">
       <div className="mx-auto grid w-full max-w-5xl overflow-hidden rounded-3xl border border-line bg-surface shadow-card lg:grid-cols-[1.05fr_1fr]">
-        {/* Left Blueprint Brand Panel */}
-        <div className="relative flex flex-col justify-between overflow-hidden bg-navy p-7 text-white sm:p-10">
+        {/* Left Blueprint Brand Panel (compact on mobile so Sign In fits above fold!) */}
+        <div className="relative flex flex-col justify-between overflow-hidden bg-navy px-5 py-4 text-white lg:p-10">
           <svg aria-hidden="true" className="pointer-events-none absolute inset-0 h-full w-full opacity-20" viewBox="0 0 400 500" fill="none">
             <defs>
               <pattern id="auth-grid" width="24" height="24" patternUnits="userSpaceOnUse">
@@ -185,7 +185,7 @@ export default function AuthGate({
             </button>
           </div>
 
-          <div className="relative z-10 my-8 space-y-3">
+          <div className="relative z-10 my-8 hidden space-y-3 lg:block">
             <h1 className="text-3xl leading-tight font-extrabold sm:text-[38px]">
               {t(['हाज़री भी, हिसाब भी — एक जगह', 'Hazri & Hisaab, together'])}
             </h1>
@@ -203,7 +203,7 @@ export default function AuthGate({
             </ul>
           </div>
 
-          <div className="relative z-10 flex flex-wrap items-center gap-2 text-xs text-[#bdd2eb]">
+          <div className="relative z-10 hidden flex-wrap items-center gap-2 text-xs text-[#bdd2eb] lg:flex">
             <span className="rounded-full border border-white/20 bg-white/10 px-3 py-1">{t(['सुरक्षित क्लाउड बैकअप', 'Secure Cloud Backup'])}</span>
             <span className="rounded-full border border-white/20 bg-white/10 px-3 py-1">{t(['मोबाइल और कंप्यूटर', 'Mobile & Desktop'])}</span>
             <span className="rounded-full border border-white/20 bg-white/10 px-3 py-1">हिंदी + English</span>
@@ -224,7 +224,7 @@ export default function AuthGate({
                 role="tab"
                 aria-selected={mode === m}
                 onClick={() => { setMode(m); setError('') }}
-                className={`min-h-11 rounded-lg px-2 text-sm font-bold transition ${
+                className={`min-h-11 rounded-lg px-2 text-xs font-bold whitespace-nowrap transition sm:text-sm ${
                   mode === m ? 'bg-surface text-primary shadow-card' : 'text-muted hover:text-primary'
                 }`}
               >
@@ -245,7 +245,7 @@ export default function AuthGate({
                     className={field}
                     value={identifier}
                     onChange={e => setIdentifier(e.target.value)}
-                    placeholder="9876543210 / name@company.com"
+                    placeholder="9876543210 or email"
                     autoComplete="username"
                     required
                   />
