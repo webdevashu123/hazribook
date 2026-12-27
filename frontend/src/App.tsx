@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { Action, Bilingual, card, field, HazriChips, iconButton, Keypad, Offline } from './HazriControls'
+import { Action, Avatar, Bilingual, card, field, HazriChips, iconButton, Keypad, Offline } from './HazriControls'
 import { ActionSpinner, BootBlueprintLoader, HazriStampLoader, HomeSkeletonLoader, PaisaCoinLoader, TopApiBar } from './Loaders'
 import { usePwaInstall } from './InstallBanner'
-import { dateCopy, money, moveDay } from './hazri-data'
+import { dateCopy, money, moveDay, roles } from './hazri-data'
 import type { Copy, Hazri } from './hazri-data'
 import AuthGate from './AuthGate'
 import type { SessionInfo } from './AuthGate'
@@ -152,6 +152,7 @@ export default function App() {
 
   const hazriDialog = useRef<HTMLDialogElement>(null)
   const cashDialog = useRef<HTMLDialogElement>(null)
+  const workerPickerDialog = useRef<HTMLDialogElement>(null)
   const workerDialog = useRef<HTMLDialogElement>(null)
   const editWorkerDialog = useRef<HTMLDialogElement>(null)
 
@@ -1123,33 +1124,33 @@ export default function App() {
           <button className={iconButton} onClick={() => cashDialog.current?.close()} aria-label={t(['बंद करें', 'Close'])}><Icon name="x" /></button>
         </div>
 
-        {/* Searchable worker picker */}
-        <div className="space-y-1.5">
-          <input
-            type="search"
-            className={`${field} !min-h-10 text-sm`}
-            value={payWorkerSearch}
-            onChange={e => setPayWorkerSearch(e.target.value)}
-            placeholder={t(['मज़दूर खोजें…', 'Search worker…'])}
-          />
-          <div className="max-h-28 space-y-1 overflow-y-auto rounded-xl border border-line bg-paper p-1">
-            {workers
-              .filter(w => !payWorkerSearch.trim() || t(w.name).toLowerCase().includes(payWorkerSearch.trim().toLowerCase()))
-              .map(w => (
-                <button
-                  key={w.apiId}
-                  type="button"
-                  onClick={() => { setPayWorkerIdx(w.id); setPayWorkerSearch('') }}
-                  className={`flex min-h-10 w-full items-center justify-between rounded-lg px-2.5 text-left text-sm ${payWorkerIdx === w.id ? 'bg-navy font-bold text-white' : 'hover:bg-soft'}`}
-                >
-                  <span className="truncate">{t(w.name)}</span>
-                  <span className={`shrink-0 text-xs tabular-nums ${payWorkerIdx === w.id ? 'text-[#ffba78]' : w.balance > 0 ? 'text-due' : 'text-credit'}`}>
-                    {money(Math.abs(w.balance))}
-                  </span>
-                </button>
-              ))}
-          </div>
-        </div>
+        {/* Clean single-row Worker Select trigger (opens dedicated Searchable Picker popup!) */}
+        <button
+          type="button"
+          onClick={() => { setPayWorkerSearch(''); workerPickerDialog.current?.showModal() }}
+          className="flex min-h-14 w-full items-center justify-between gap-2.5 rounded-xl border-[1.5px] border-line bg-paper px-3 py-2 text-left transition hover:border-navy hover:bg-soft"
+        >
+          {workers[payWorkerIdx] ? (
+            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+              <Avatar initials={workers[payWorkerIdx].initials} role={workers[payWorkerIdx].role} />
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-sm font-extrabold text-ink">{t(workers[payWorkerIdx].name)}</div>
+                <div className="truncate text-xs text-muted">{t(roles[workers[payWorkerIdx].role])}</div>
+              </div>
+              <div className="shrink-0 text-right tabular-nums">
+                <div className={`text-sm font-extrabold ${workers[payWorkerIdx].balance > 0 ? 'text-due' : workers[payWorkerIdx].balance < 0 ? 'text-credit' : 'text-settled'}`}>
+                  {money(Math.abs(workers[payWorkerIdx].balance))}
+                </div>
+                <div className="text-[10px] font-bold text-muted">
+                  {workers[payWorkerIdx].balance > 0 ? t(['देना है', 'Dena hai']) : workers[payWorkerIdx].balance < 0 ? t(['लेना है', 'Lena hai']) : t(['चुकता', 'Settled'])}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <span className="text-sm font-semibold text-muted">{t(['मज़दूर चुनें…', 'Select worker…'])}</span>
+          )}
+          <Icon name="down" size={18} />
+        </button>
 
         {/* 4 big full-name type chips */}
         <div role="group" className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
@@ -1168,20 +1169,22 @@ export default function App() {
           ))}
         </div>
 
-        {/* Date chips (Today / Yesterday / Custom) + Mode chips (Cash / UPI / Bank) */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          {([
-            [todayIST(), ['आज', 'Today']],
-            [moveDay(todayIST(), -1), ['कल', 'Yesterday']],
-          ] as const).map(([dt, lbl]) => (
-            <button key={dt} type="button" onClick={() => setPayDate(dt)} className={`min-h-9 rounded-full border px-3 text-xs font-bold ${payDate === dt ? 'border-navy bg-navy text-white' : 'border-line bg-paper text-primary'}`}>
-              {t(lbl)}
-            </button>
-          ))}
-          <input type="date" aria-label="Transaction date" value={payDate} onChange={e => e.target.value && setPayDate(e.target.value)} className="h-9 rounded-full border border-line bg-paper px-2 text-xs font-bold text-primary" />
-          <div className="ml-auto flex gap-1">
+        {/* Clean stacked Date + Mode rows */}
+        <div className="space-y-2">
+          <div className="flex items-center gap-1.5">
+            {([
+              [todayIST(), ['आज', 'Today']],
+              [moveDay(todayIST(), -1), ['कल', 'Yesterday']],
+            ] as const).map(([dt, lbl]) => (
+              <button key={dt} type="button" onClick={() => setPayDate(dt)} className={`min-h-9 shrink-0 rounded-full border px-3 text-xs font-bold ${payDate === dt ? 'border-navy bg-navy text-white' : 'border-line bg-paper text-primary'}`}>
+                {t(lbl)}
+              </button>
+            ))}
+            <input type="date" aria-label="Transaction date" value={payDate} onChange={e => e.target.value && setPayDate(e.target.value)} className="h-9 min-w-0 flex-1 rounded-full border border-line bg-paper px-3 text-xs font-bold text-primary" />
+          </div>
+          <div className="grid grid-cols-3 gap-1 rounded-xl bg-soft p-1">
             {(['cash', 'upi', 'bank'] as const).map(m => (
-              <button key={m} type="button" onClick={() => setPayMode(m)} className={`min-h-9 rounded-full border px-2.5 text-xs font-bold uppercase ${payMode === m ? 'border-navy bg-navy text-white' : 'border-line bg-paper text-primary'}`}>
+              <button key={m} type="button" onClick={() => setPayMode(m)} className={`min-h-9 rounded-lg text-xs font-extrabold uppercase transition ${payMode === m ? 'bg-navy text-white shadow-sm' : 'text-primary hover:bg-surface/60'}`}>
                 {m}
               </button>
             ))}
@@ -1201,6 +1204,73 @@ export default function App() {
           {savingCash && <ActionSpinner />}
           {t(savingCash ? ['सेव हो रहा है…', 'Saving…'] : ['रकम सेव करें', 'Save amount'])}
         </Action>
+      </dialog>
+
+      {/* Dedicated Clean Searchable Worker Picker Popup */}
+      <dialog ref={workerPickerDialog} className={`${card} fixed inset-x-0 bottom-0 mx-auto max-h-[82vh] w-full max-w-md flex-col overflow-hidden rounded-b-none p-0 text-ink backdrop:bg-[#0b1a2c]/65 open:flex sm:inset-y-0 sm:m-auto sm:w-[calc(100%-2rem)] sm:rounded-2xl`}>
+        <div className="border-b border-line bg-surface p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-lg font-extrabold text-primary">{t(['मज़दूर चुनें', 'Select worker'])}</h3>
+            <button type="button" className={iconButton} onClick={() => workerPickerDialog.current?.close()} aria-label={t(['बंद करें', 'Close'])}><Icon name="x" /></button>
+          </div>
+          <div className="flex min-h-12 items-center gap-2 rounded-xl border-[1.5px] border-line bg-paper px-3 focus-within:border-navy focus-within:bg-surface">
+            <Icon name="search" size={18} />
+            <input
+              type="search"
+              autoFocus
+              className="h-11 w-full min-w-0 bg-transparent text-sm text-ink placeholder:text-muted focus:outline-none"
+              value={payWorkerSearch}
+              onChange={e => setPayWorkerSearch(e.target.value)}
+              placeholder={t(['नाम, नंबर या काम खोजें…', 'Search name, phone or role…'])}
+            />
+            {payWorkerSearch && (
+              <button type="button" onClick={() => setPayWorkerSearch('')} className="grid size-7 place-items-center rounded-full bg-soft text-xs font-bold text-primary">✕</button>
+            )}
+          </div>
+        </div>
+        <div className="flex-1 overflow-y-auto divide-y divide-line">
+          {workers
+            .filter(w => {
+              const q = payWorkerSearch.trim().toLowerCase()
+              return !q || [...w.name, ...roles[w.role], w.mobile ?? ''].some(s => s.toLowerCase().includes(q))
+            })
+            .map(w => {
+              const selected = payWorkerIdx === w.id
+              return (
+                <button
+                  key={w.apiId}
+                  type="button"
+                  onClick={() => { setPayWorkerIdx(w.id); workerPickerDialog.current?.close() }}
+                  className={`flex min-h-16 w-full items-center gap-3 px-4 py-3 text-left transition ${selected ? 'bg-soft' : 'hover:bg-paper'}`}
+                >
+                  <Avatar initials={w.initials} role={w.role} />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate text-[15px] font-bold text-ink">{t(w.name)}</span>
+                      {selected && <span className="text-xs font-black text-navy">✓</span>}
+                    </div>
+                    <div className="truncate text-xs text-muted">
+                      {t(roles[w.role])}{w.mobile ? ` · ${w.mobile}` : ''}
+                    </div>
+                  </div>
+                  <div className="shrink-0 text-right tabular-nums">
+                    <div className={`text-sm font-extrabold ${w.balance > 0 ? 'text-due' : w.balance < 0 ? 'text-credit' : 'text-settled'}`}>
+                      {money(Math.abs(w.balance))}
+                    </div>
+                    <div className="text-[10px] font-bold text-muted">
+                      {w.balance > 0 ? t(['देना है', 'Dena hai']) : w.balance < 0 ? t(['लेना है', 'Lena hai']) : t(['चुकता', 'Settled'])}
+                    </div>
+                  </div>
+                </button>
+              )
+            })}
+          {workers.filter(w => {
+            const q = payWorkerSearch.trim().toLowerCase()
+            return !q || [...w.name, ...roles[w.role], w.mobile ?? ''].some(s => s.toLowerCase().includes(q))
+          }).length === 0 && (
+            <p className="p-8 text-center text-sm text-muted">{t(['कोई मज़दूर नहीं मिला।', 'No matching workers found.'])}</p>
+          )}
+        </div>
       </dialog>
 
       {/* WK-6: Add New Worker Dialog (3 quick fields + expandable More Details!) */}
