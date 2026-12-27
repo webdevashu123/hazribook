@@ -131,7 +131,7 @@ export default function App() {
   const [draftMark, setDraftMark] = useState<Hazri | null>(null)
   const [payWorkerIdx, setPayWorkerIdx] = useState<number | null>(null)
   const [amount, setAmount] = useState('')
-  const [transaction, setTransaction] = useState<'payment' | 'advance' | 'deduction' | 'bonus'>('payment')
+  const [transaction, setTransaction] = useState<'payment' | 'advance' | 'deduction'>('payment')
   const [payMode, setPayMode] = useState<'cash' | 'upi' | 'bank'>('cash')
   const [payDate, setPayDate] = useState(() => todayIST())
   const [payWorkerSearch, setPayWorkerSearch] = useState('')
@@ -139,7 +139,7 @@ export default function App() {
   const [pickerTarget, setPickerTarget] = useState<'cash' | 'edit'>('cash')
   const [editingTxn, setEditingTxn] = useState<ApiTxn | null>(null)
   const [editTxnWorkerIdx, setEditTxnWorkerIdx] = useState<number | null>(null)
-  const [editTxnType, setEditTxnType] = useState<'payment' | 'advance' | 'deduction' | 'bonus'>('payment')
+  const [editTxnType, setEditTxnType] = useState<'payment' | 'advance' | 'deduction'>('payment')
   const [editTxnAmount, setEditTxnAmount] = useState('')
   const [editTxnDate, setEditTxnDate] = useState(() => todayIST())
   const [editTxnMode, setEditTxnMode] = useState<'cash' | 'upi' | 'bank'>('cash')
@@ -148,8 +148,6 @@ export default function App() {
   const [savingEditTxn, setSavingEditTxn] = useState(false)
   const [workerFormKey, setWorkerFormKey] = useState(0)
   const [workerCategory, setWorkerCategory] = useState<'labour' | 'skilled' | 'staff'>('labour')
-  const [openingBaaki, setOpeningBaaki] = useState('')
-  const [openingDir, setOpeningDir] = useState<'dena' | 'lena'>('dena')
   const [editingWorker, setEditingWorker] = useState<MappedWorker | null>(null)
   const [editName, setEditName] = useState('')
   const [editPhone, setEditPhone] = useState('')
@@ -429,8 +427,6 @@ export default function App() {
       return
     }
     try {
-      const openingVal = Math.abs(Number(openingBaaki) || 0)
-      const signedOpening = openingVal > 0 ? (openingDir === 'dena' ? openingVal : -openingVal) : 0
       await apiFetch('/workers', {
         method: 'POST',
         body: {
@@ -440,12 +436,9 @@ export default function App() {
           rate_type: workerCategory === 'staff' ? 'month' : 'day',
           rate_paise: rupeesToPaise(entry.rate),
           site_ids: [activeSiteId],
-          opening_balance_paise: signedOpening !== 0 ? rupeesToPaise(signedOpening) : undefined,
         },
       })
       workerDialog.current?.close()
-      setOpeningBaaki('')
-      setOpeningDir('dena')
       showToast(en ? `Added ${entry.name}` : `${entry.name} जुड़ गए`)
       await loadSiteData(activeSiteId, day)
     } catch (err: any) {
@@ -582,7 +575,7 @@ export default function App() {
     const idx = workers.findIndex(w => w.apiId === txn.worker_id)
     setEditingTxn(txn)
     setEditTxnWorkerIdx(idx >= 0 ? idx : null)
-    setEditTxnType(txn.type)
+    setEditTxnType(txn.type === 'advance' || txn.type === 'deduction' ? txn.type : 'payment')
     setEditTxnAmount(String(paiseToRupees(txn.amount_paise)))
     setEditTxnDate(txn.txn_date)
     setEditTxnMode(txn.mode === 'upi' || txn.mode === 'bank' ? txn.mode : 'cash')
@@ -1216,9 +1209,9 @@ export default function App() {
           <Icon name="down" size={18} />
         </button>
 
-        {/* 4 big full-name type chips */}
-        <div role="group" className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-          {(['payment', 'advance', 'deduction', 'bonus'] as const).map(mode => (
+        {/* 3 clean full-name type chips (Payment, Advance, Deduction) */}
+        <div role="group" className="grid grid-cols-3 gap-1.5">
+          {(['payment', 'advance', 'deduction'] as const).map(mode => (
             <button
               key={mode}
               type="button"
@@ -1228,7 +1221,7 @@ export default function App() {
                 mode === transaction ? 'border-navy bg-navy text-white' : 'border-line bg-surface text-primary hover:bg-soft'
               }`}
             >
-              {t(mode === 'payment' ? ['भुगतान', 'Payment'] : mode === 'advance' ? ['पेशगी', 'Advance'] : mode === 'deduction' ? ['कटौती', 'Deduction'] : ['बोनस', 'Bonus'])}
+              {t(mode === 'payment' ? ['भुगतान', 'Payment'] : mode === 'advance' ? ['पेशगी', 'Advance'] : ['कटौती', 'Deduction'])}
             </button>
           ))}
         </div>
@@ -1260,7 +1253,7 @@ export default function App() {
         {Number(amount) > 0 && payWorkerIdx !== null && workers[payWorkerIdx] && (
           <div className="flex items-center justify-between rounded-xl bg-paper px-3 py-2 text-sm font-bold">
             <span className="text-muted">{t(['इसके बाद नया बाकी:', 'New balance:'])}</span>
-            <span className="tabular-nums text-primary">{money(workers[payWorkerIdx].balance + (transaction === 'bonus' ? Number(amount) : -Number(amount)))}</span>
+            <span className="tabular-nums text-primary">{money(workers[payWorkerIdx].balance - Number(amount))}</span>
           </div>
         )}
         {savingCash && <PaisaCoinLoader en={en} label={['रकम सेव हो रही है…', 'Recording payment…']} />}
@@ -1304,8 +1297,8 @@ export default function App() {
               </button>
             </div>
 
-            <div role="group" className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-              {(['payment', 'advance', 'deduction', 'bonus'] as const).map(mode => (
+            <div role="group" className="grid grid-cols-3 gap-1.5">
+              {(['payment', 'advance', 'deduction'] as const).map(mode => (
                 <button
                   key={mode}
                   type="button"
@@ -1315,7 +1308,7 @@ export default function App() {
                     mode === editTxnType ? 'border-navy bg-navy text-white' : 'border-line bg-surface text-primary hover:bg-soft'
                   }`}
                 >
-                  {t(mode === 'payment' ? ['भुगतान', 'Payment'] : mode === 'advance' ? ['पेशगी', 'Advance'] : mode === 'deduction' ? ['कटौती', 'Deduction'] : ['बोनस', 'Bonus'])}
+                  {t(mode === 'payment' ? ['भुगतान', 'Payment'] : mode === 'advance' ? ['पेशगी', 'Advance'] : ['कटौती', 'Deduction'])}
                 </button>
               ))}
             </div>
@@ -1455,9 +1448,9 @@ export default function App() {
         <WorkerForm key={workerFormKey} en={en} onSave={entry => void saveNewWorker(entry)} />
         <details className="rounded-xl border border-line bg-paper p-3">
           <summary className="cursor-pointer text-sm font-bold text-primary">
-            {t(['और जानकारी (श्रेणी, पुरानी बाकी)', 'More details (category, opening balance)'])}
+            {t(['और जानकारी (श्रेणी)', 'More details (category)'])}
           </summary>
-          <div className="mt-3 space-y-2.5">
+          <div className="mt-3">
             <label className="grid gap-1 text-xs font-semibold">
               {t(['श्रेणी', 'Category'])}
               <select value={workerCategory} onChange={e => setWorkerCategory(e.target.value as 'labour' | 'skilled' | 'staff')} className="min-h-11 text-sm">
@@ -1466,16 +1459,6 @@ export default function App() {
                 <option value="staff">{t(['स्टाफ़ (मासिक)', 'Staff (Monthly)'])}</option>
               </select>
             </label>
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-xs font-semibold">
-                <span>{t(['पुरानी बाकी (₹)', 'Opening balance (₹)'])}</span>
-                <div className="flex gap-1">
-                  <button type="button" onClick={() => setOpeningDir('dena')} className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${openingDir === 'dena' ? 'bg-navy text-white' : 'bg-surface text-muted'}`}>{t(['देना है', 'Dena hai'])}</button>
-                  <button type="button" onClick={() => setOpeningDir('lena')} className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${openingDir === 'lena' ? 'bg-navy text-white' : 'bg-surface text-muted'}`}>{t(['लेना है', 'Lena hai'])}</button>
-                </div>
-              </div>
-              <input type="number" min="0" className={field} placeholder="0" value={openingBaaki} onChange={e => setOpeningBaaki(e.target.value)} />
-            </div>
           </div>
         </details>
       </dialog>

@@ -225,11 +225,11 @@ export default function PdfTemplates({
     } else if (kind === 'site' && siteSummary) {
       downloadCsv(
         `hazribook-site-summary-${selectedMonth}.csv`,
-        ['Worker', 'Category', 'Days Worked', 'Absent', 'Units', 'Earned (INR)', 'Piece Work (INR)', 'Bonus (INR)', 'Advances (INR)', 'Payments (INR)', 'Deductions (INR)', 'Net Period (INR)', 'Live Balance (INR)'],
+        ['Worker', 'Category', 'Days Worked', 'Absent', 'Units', 'Earned (INR)', 'Piece Work (INR)', 'Advances (INR)', 'Payments (INR)', 'Deductions (INR)', 'Net Period (INR)', 'Live Balance (INR)'],
         (siteSummary.workers ?? []).map((w: any) => [
           w.worker_name, w.category, w.days_worked, w.absent_days, w.total_units,
           paiseToRupees(w.attendance_earned_paise), paiseToRupees(w.piece_earned_paise),
-          paiseToRupees(w.bonus_paise), paiseToRupees(w.advances_paise),
+          paiseToRupees(w.advances_paise),
           paiseToRupees(w.payments_paise), paiseToRupees(w.deductions_paise),
           paiseToRupees(w.net_paise), paiseToRupees(w.current_balance_paise),
         ])
@@ -237,13 +237,11 @@ export default function PdfTemplates({
     } else if (kind === 'monthly' && monthly?.months) {
       downloadCsv(
         `hazribook-monthly-overview.csv`,
-        ['Month', 'Days Recorded', 'Units', 'Wages (INR)', 'Piece Work (INR)', 'Bonus (INR)', 'Opening/Adj (INR)', 'Advances (INR)', 'Payments (INR)', 'Deductions (INR)', 'Net Period (INR)'],
+        ['Month', 'Days Recorded', 'Units', 'Wages (INR)', 'Piece Work (INR)', 'Advances (INR)', 'Payments (INR)', 'Deductions (INR)', 'Net Period (INR)'],
         monthly.months.map((m: any) => [
           m.label, m.days_recorded, m.total_units,
           paiseToRupees(m.total_wages_paise ?? (m.attendance_earned_paise + m.piece_earned_paise)),
           paiseToRupees(m.piece_earned_paise),
-          paiseToRupees(m.bonus_paise),
-          paiseToRupees(m.opening_adjustments_paise ?? 0),
           paiseToRupees(m.advances_paise),
           paiseToRupees(m.payments_paise),
           paiseToRupees(m.deductions_paise),
@@ -800,10 +798,9 @@ export default function PdfTemplates({
             const maxVal = Math.max(1, ...shownMonths.map(m => Math.max(m.total_wages_paise ?? m.total_cost_paise, m.total_paid_out_paise)))
             return (
             <div data-print-report className="space-y-4">
-              <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-                <div className={`${card} p-4`}><div className="text-xs font-semibold text-muted">{t(['कुल मज़दूरी (बोनस अलग)', 'Total Wages (excl. bonus)'])}</div><div className="mt-1 text-2xl font-extrabold tabular-nums text-primary">{money(paiseToRupees(monthly.totals?.total_wages_paise ?? monthly.totals?.total_cost_paise))}</div></div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className={`${card} p-4`}><div className="text-xs font-semibold text-muted">{t(['कुल मज़दूरी', 'Total Wages'])}</div><div className="mt-1 text-2xl font-extrabold tabular-nums text-primary">{money(paiseToRupees(monthly.totals?.total_wages_paise ?? monthly.totals?.total_cost_paise))}</div></div>
                 <div className={`${card} p-4`}><div className="text-xs font-semibold text-muted">{t(['कुल दिया (Adv + Pay)', 'Total Paid Out'])}</div><div className="mt-1 text-2xl font-extrabold tabular-nums text-primary">{money(paiseToRupees(monthly.totals?.total_paid_out_paise))}</div></div>
-                <div className={`${card} p-4`}><div className="text-xs font-semibold text-muted">{t(['बोनस', 'Bonus'])}</div><div className="mt-1 text-2xl font-extrabold tabular-nums text-credit">{money(paiseToRupees(monthly.totals?.bonus_paise ?? 0))}</div></div>
                 <div className={`${card} p-4`}><div className="text-xs font-semibold text-muted">{t(['कुल हाज़री यूनिट', 'Total Units'])}</div><div className="mt-1 text-2xl font-extrabold tabular-nums text-navy">{monthly.totals?.total_units ?? 0}</div></div>
               </div>
 
@@ -845,7 +842,7 @@ export default function PdfTemplates({
                 </div>
               </section>
 
-              {/* Month-Wise Breakdown Table (RP-3: Opening/Adj column + Wages excl. bonus!) */}
+              {/* Month-Wise Breakdown Table */}
               <div className={`${card} overflow-x-auto`}>
                 <table className="w-full text-left text-sm tabular-nums">
                   <thead className="bg-soft text-primary">
@@ -854,8 +851,6 @@ export default function PdfTemplates({
                       <th className="p-3 text-right">{t(['दिन', 'Days'])}</th>
                       <th className="p-3 text-right">{t(['यूनिट', 'Units'])}</th>
                       <th className="p-3 text-right">{t(['मज़दूरी', 'Wages'])}</th>
-                      <th className="p-3 text-right">{t(['बोनस', 'Bonus'])}</th>
-                      <th className="p-3 text-right">{t(['ओपनिंग / एडज.', 'Opening / Adj'])}</th>
                       <th className="p-3 text-right">{t(['पेशगी', 'Advances'])}</th>
                       <th className="p-3 text-right">{t(['भुगतान', 'Paid'])}</th>
                       <th className="p-3 text-right">{t(['कटौती', 'Ded'])}</th>
@@ -873,8 +868,6 @@ export default function PdfTemplates({
                         <td className="p-3 text-right">{m.days_recorded}</td>
                         <td className="p-3 text-right">{m.total_units}</td>
                         <td className="p-3 text-right">{money(paiseToRupees(m.total_wages_paise ?? (m.attendance_earned_paise + m.piece_earned_paise)))}</td>
-                        <td className="p-3 text-right text-credit">{money(paiseToRupees(m.bonus_paise))}</td>
-                        <td className="p-3 text-right text-primary">{money(paiseToRupees(m.opening_adjustments_paise ?? 0))}</td>
                         <td className="p-3 text-right">{money(paiseToRupees(m.advances_paise))}</td>
                         <td className="p-3 text-right">{money(paiseToRupees(m.payments_paise))}</td>
                         <td className="p-3 text-right">{money(paiseToRupees(m.deductions_paise))}</td>
@@ -944,7 +937,6 @@ export default function PdfTemplates({
                       <th className="p-3 text-right">{t(['दिन', 'Days'])}</th>
                       <th className="p-3 text-right">{t(['यूनिट', 'Units'])}</th>
                       <th className="p-3 text-right">{t(['कमाई', 'Earned'])}</th>
-                      <th className="p-3 text-right">{t(['बोनस', 'Bonus'])}</th>
                       <th className="p-3 text-right">{t(['पेशगी', 'Adv'])}</th>
                       <th className="p-3 text-right">{t(['भुगतान', 'Paid'])}</th>
                       <th className="p-3 text-right">{t(['कटौती', 'Ded'])}</th>
@@ -953,7 +945,7 @@ export default function PdfTemplates({
                   </thead>
                   <tbody className="divide-y divide-line">
                     {(siteSummary.workers ?? []).length === 0 ? (
-                      <tr><td colSpan={9} className="p-6 text-center text-muted">{t(['इस महीने कोई डेटा नहीं मिला।', 'No worker activity for this period.'])}</td></tr>
+                      <tr><td colSpan={8} className="p-6 text-center text-muted">{t(['इस महीने कोई डेटा नहीं मिला।', 'No worker activity for this period.'])}</td></tr>
                     ) : (siteSummary.workers ?? []).map((w: any) => (
                       <tr key={w.worker_id} className="hover:bg-paper/70">
                         <td className="p-3">
@@ -964,7 +956,6 @@ export default function PdfTemplates({
                         <td className="p-3 text-right">{w.days_worked}</td>
                         <td className="p-3 text-right font-semibold">{w.total_units}</td>
                         <td className="p-3 text-right">{money(paiseToRupees(w.attendance_earned_paise + w.piece_earned_paise))}</td>
-                        <td className="p-3 text-right text-credit">{money(paiseToRupees(w.bonus_paise))}</td>
                         <td className="p-3 text-right">{money(paiseToRupees(w.advances_paise))}</td>
                         <td className="p-3 text-right">{money(paiseToRupees(w.payments_paise))}</td>
                         <td className="p-3 text-right">{money(paiseToRupees(w.deductions_paise))}</td>

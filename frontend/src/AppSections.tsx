@@ -587,7 +587,7 @@ export function PaisaSection({
   onEditTxn?: (txn: ApiTxn) => void
   onReverse: (txnId: string, reason: string) => Promise<void>
 }) {
-  const [filter, setFilter] = useState<'all' | 'advance' | 'payment' | 'deduction' | 'bonus' | 'opening' | 'reversal'>('all')
+  const [filter, setFilter] = useState<'all' | 'payment' | 'advance' | 'deduction' | 'reversal'>('all')
   const [searchQ, setSearchQ] = useState('')
   const [reversingId, setReversingId] = useState<string | null>(null)
   const [reverseBusy, setReverseBusy] = useState(false)
@@ -614,8 +614,6 @@ export function PaisaSection({
     if (tp === 'payment') return t(['भुगतान', 'Payment'])
     if (tp === 'advance') return t(['पेशगी', 'Advance'])
     if (tp === 'deduction') return t(['कटौती', 'Deduction'])
-    if (tp === 'bonus') return t(['बोनस', 'Bonus'])
-    if (tp === 'opening') return t(['ओपनिंग', 'Opening'])
     return t(['रिवर्सल', 'Reversal'])
   }
 
@@ -638,7 +636,7 @@ export function PaisaSection({
           <h1 className="text-[26px] leading-tight font-extrabold text-primary">
             <Bilingual text={['पैसा और खाता', 'Paisa & Ledger']} en={en} inline />
           </h1>
-          <p className="text-sm text-muted">{t(['पेशगी, भुगतान, कटौती और बोनस का पूरा हिसाब सुरक्षित रखें', 'Track advances, payments, deductions, and bonuses cleanly'])}</p>
+          <p className="text-sm text-muted">{t(['भुगतान, पेशगी और कटौती का पूरा हिसाब सुरक्षित रखें', 'Track payments, advances, and deductions cleanly'])}</p>
         </div>
         {canRecord && (
           <button type="button" onClick={() => onOpenKeypad(null)} className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-safety px-5 font-extrabold text-[#1e1206] hover:bg-[#ffaa52]">
@@ -667,7 +665,7 @@ export function PaisaSection({
           />
         </div>
         <div className="flex flex-wrap gap-1.5">
-          {(['all', 'advance', 'payment', 'deduction', 'bonus', 'opening', 'reversal'] as const).map(tp => (
+          {(['all', 'payment', 'advance', 'deduction', 'reversal'] as const).map(tp => (
             <button key={tp} type="button" onClick={() => setFilter(tp)} className={`min-h-10 rounded-full border px-3 text-xs font-bold capitalize ${filter === tp ? 'border-navy bg-navy text-white' : 'border-line bg-surface text-primary hover:bg-soft'}`}>
               {tp === 'all' ? t(['सभी', 'All']) : typeLabel(tp)}
             </button>
@@ -875,7 +873,7 @@ export function SettlementSection({
           <div className="text-sm font-bold text-primary">
             {markAllPaid
               ? t([`सभी बकाया (${money(totalUnpaidPos)}) को भुगतान दर्ज करके लॉक करें:`, `Record payment (${money(totalUnpaidPos)}) for all due workers and lock:`])
-              : t([`चेतावनी: बिना भुगतान के लॉक करने पर ${money(totalUnpaidPos)} अगले महीने की Opening बाकी में आगे जाएगा।`, `Warning: ${money(totalUnpaidPos)} unpaid will carry forward as next period Opening.`])}
+              : t([`चेतावनी: बिना भुगतान के लॉक करने पर ${money(totalUnpaidPos)} अगले महीने के बकाया में जुड़ जाएगा।`, `Warning: ${money(totalUnpaidPos)} unpaid will carry forward to next period balance.`])}
           </div>
           <div className="flex flex-wrap items-center gap-3">
             <label className="inline-flex cursor-pointer items-center gap-2 text-sm font-bold text-primary">
@@ -911,16 +909,14 @@ export function SettlementSection({
         </div>
       )}
 
-      {/* ST-3: Separate clear columns (Opening, Earned, Bonus, Advance, Paid, Deduction, Payable) */}
+      {/* ST-3: Clean columns (Worker, Earned, Advance, Paid, Deduction, Payable) */}
       {!loading && (
         <div className={`${card} overflow-x-auto`}>
           <table className="w-full text-left text-sm tabular-nums">
             <thead className="bg-soft text-primary">
               <tr>
                 <th className="p-3">{t(['मज़दूर', 'Worker'])}</th>
-                <th className="p-3 text-right" title={t(['पिछली अवधि से बचा हुआ', 'Unpaid balance from prior periods'])}>{t(['ओपनिंग', 'Opening'])}</th>
                 <th className="p-3 text-right">{t(['कमाई', 'Earned'])}</th>
-                <th className="p-3 text-right">{t(['बोनस', 'Bonus'])}</th>
                 <th className="p-3 text-right">{t(['पेशगी', 'Advance'])}</th>
                 <th className="p-3 text-right">{t(['भुगतान', 'Paid'])}</th>
                 <th className="p-3 text-right">{t(['कटौती', 'Deduction'])}</th>
@@ -931,9 +927,7 @@ export function SettlementSection({
               {lines.map(l => (
                 <tr key={l.worker_id}>
                   <td className="p-3 font-bold">{l.worker_name}</td>
-                  <td className="p-3 text-right text-muted">{money(paiseToRupees(l.opening_paise))}</td>
                   <td className="p-3 text-right">{money(paiseToRupees(l.earned_paise))}</td>
-                  <td className="p-3 text-right text-credit">{money(paiseToRupees(l.bonus_paise))}</td>
                   <td className="p-3 text-right">{money(paiseToRupees(l.advances_paise))}</td>
                   <td className="p-3 text-right">{money(paiseToRupees(l.payments_paise))}</td>
                   <td className="p-3 text-right">{money(paiseToRupees(l.deductions_paise))}</td>
