@@ -194,3 +194,11 @@ export function monthBoundsOf(dateStr: string) {
     days,
   }
 }
+
+/** Formats ISO YYYY-MM-DD (or timestamp starting with YYYY-MM-DD) as DD-MM-YYYY. */
+export function formatDateDMY(value?: string | null): string {
+  if (!value) return '—'
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value).trim())
+  if (!m) return String(value)
+  return `${m[3]}-${m[2]}-${m[1]}`
+}

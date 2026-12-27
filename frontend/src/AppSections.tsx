@@ -17,7 +17,7 @@ import type {
   SiteItem,
 } from './lib/types'
 import { apiFetch } from './lib/api'
-import { categoryToRoleIndex, initialsOf, paiseToRupees, rupeesToPaise } from './lib/types'
+import { categoryToRoleIndex, formatDateDMY, initialsOf, paiseToRupees, rupeesToPaise } from './lib/types'
 import {
   ActionSpinner,
   ArchiveBoxLoader,
@@ -553,7 +553,7 @@ export function WorkSection({
                 <div className="flex items-center gap-3">
                   <div>
                     <div className="font-bold text-ink">{item.worker_name} · <span className="text-primary">{en ? item.work_type_name : (item.work_type_name_hi || item.work_type_name)}</span></div>
-                    <div className="text-xs text-muted">{item.work_date}{item.note ? ` · ${item.note}` : ''}{item.counts_for_pay ? ` · ${money(paiseToRupees(item.amount_paise))}` : ''}</div>
+                    <div className="text-xs text-muted">{formatDateDMY(item.work_date)}{item.note ? ` · ${item.note}` : ''}{item.counts_for_pay ? ` · ${money(paiseToRupees(item.amount_paise))}` : ''}</div>
                   </div>
                 </div>
                 <span className="rounded-full bg-soft px-3 py-1 text-sm font-bold text-primary">{item.quantity} {item.unit}</span>
@@ -683,7 +683,7 @@ export function PaisaSection({
           <div className={`${card} p-6 text-center text-sm text-muted`}>{t(['कोई लेनदेन नहीं मिला।', 'No transactions yet.'])}</div>
         ) : groupedByDate.map(([dt, list]) => (
           <div key={dt} className="space-y-1.5">
-            <div className="px-1 text-xs font-bold text-muted">{t(dateCopy(dt))}</div>
+            <div className="px-1 text-xs font-bold text-muted">{formatDateDMY(dt)}</div>
             <div className={`${card} divide-y divide-line overflow-hidden`}>
               {list.map(tx => {
                 const isCredit = tx.direction === 'credit'
@@ -775,7 +775,7 @@ export function PaisaSection({
                 const isCredit = tx.direction === 'credit'
                 return (
                   <tr key={tx.id} className={`hover:bg-paper/60 ${tx.is_reversed ? 'opacity-55 line-through' : ''}`}>
-                    <td className="p-3 text-muted">{tx.txn_date}</td>
+                    <td className="p-3 text-muted whitespace-nowrap">{formatDateDMY(tx.txn_date)}</td>
                     <td className="p-3 font-bold">{tx.worker_name}</td>
                     <td className="p-3">{typeLabel(tx.type)}</td>
                     <td className="p-3 uppercase text-xs text-muted">{tx.mode ?? '—'}</td>
@@ -986,7 +986,7 @@ export function SettlementSection({
             {settlements.map(s => (
               <div key={s.id} className={`${card} flex flex-wrap items-center justify-between gap-3 p-4`}>
                 <div>
-                  <div className="font-bold text-primary">{s.period_start} → {s.period_end}</div>
+                  <div className="font-bold text-primary">{formatDateDMY(s.period_start)} → {formatDateDMY(s.period_end)}</div>
                   <div className="text-xs text-muted tabular-nums">
                     {s.worker_count ?? 0} {t(['मज़दूर', 'workers'])}
                     {s.total_payable_paise != null ? ` · ${money(paiseToRupees(s.total_payable_paise))}` : ''}

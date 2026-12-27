@@ -3,7 +3,7 @@ import { Action, card, copyAt } from './HazriControls'
 import { money, sampleDate } from './hazri-data'
 import type { Copy } from './hazri-data'
 import { apiFetch, apiFetchBlob } from './lib/api'
-import { monthBoundsOf, paiseToRupees } from './lib/types'
+import { formatDateDMY, monthBoundsOf, paiseToRupees } from './lib/types'
 import type { ApiTxn, MappedWorker } from './lib/types'
 import { ActionSpinner, ReportPrintLoader } from './Loaders'
 
@@ -218,8 +218,8 @@ export default function PdfTemplates({
         `hazribook-${statement.worker?.name ?? 'worker'}-${selectedMonth}.csv`,
         ['Date', 'Entry', 'Details', 'Amount (INR)'],
         [
-          ...(statement.attendance ?? []).map((a: any) => [a.work_date, 'Attendance', `${a.units} units (${a.mark})`, paiseToRupees(a.earned_paise)]),
-          ...(statement.transactions ?? []).map((tx: any) => [tx.txn_date, tx.type, tx.mode ?? '', `${tx.direction === 'credit' ? '' : '-'}${paiseToRupees(tx.amount_paise)}`]),
+          ...(statement.attendance ?? []).map((a: any) => [formatDateDMY(a.work_date), 'Attendance', `${a.units} units (${a.mark})`, paiseToRupees(a.earned_paise)]),
+          ...(statement.transactions ?? []).map((tx: any) => [formatDateDMY(tx.txn_date), tx.type, tx.mode ?? '', `${tx.direction === 'credit' ? '' : '-'}${paiseToRupees(tx.amount_paise)}`]),
         ]
       )
     } else if (kind === 'site' && siteSummary) {
@@ -561,7 +561,7 @@ export default function PdfTemplates({
                     </div>
                     <h2 className="mt-1 text-2xl font-extrabold text-navy">{statement.business_name}</h2>
                     <p className="text-xs text-[#5b6470]">
-                      {statement.period_start} → {statement.period_end}
+                      {formatDateDMY(statement.period_start)} → {formatDateDMY(statement.period_end)}
                     </p>
                   </div>
                   <div className="grid size-13 place-items-center rounded-xl bg-navy text-base font-extrabold text-white">HB</div>
@@ -662,7 +662,7 @@ export default function PdfTemplates({
                             <tbody className="divide-y divide-line">
                               {workDone.map((w: any, i: number) => (
                                 <tr key={i}>
-                                  <td className="p-2">{w.work_date}</td>
+                                  <td className="p-2 whitespace-nowrap">{formatDateDMY(w.work_date)}</td>
                                   <td className="p-2">{w.work_type}</td>
                                   <td className="p-2 text-right font-semibold">{w.quantity} {w.unit}</td>
                                 </tr>
@@ -699,7 +699,7 @@ export default function PdfTemplates({
                             <tr><td colSpan={5} className="p-3 text-center text-[#5b6470]">{t(['इस महीने कोई भुगतान दर्ज नहीं है।', 'No payments recorded in this month.'])}</td></tr>
                           ) : stTxns.map((tx: any) => (
                             <tr key={tx.id}>
-                              <td className="p-2">{tx.txn_date}</td>
+                              <td className="p-2 whitespace-nowrap">{formatDateDMY(tx.txn_date)}</td>
                               <td className="p-2 capitalize font-semibold">{tx.type}</td>
                               <td className="p-2 uppercase">{tx.mode ?? '—'}</td>
                               <td className="p-2 text-[#5b6470]">{tx.note ?? ''}</td>
@@ -916,7 +916,7 @@ export default function PdfTemplates({
                       return (
                         <div className="flex h-32 min-w-[420px] items-end gap-1.5">
                           {days.map(d => (
-                            <div key={d.work_date} className="flex flex-1 flex-col items-center gap-1" title={`${d.work_date}: ${d.total_units} units, ${money(paiseToRupees(d.cost_paise))}`}>
+                            <div key={d.work_date} className="flex flex-1 flex-col items-center gap-1" title={`${formatDateDMY(d.work_date)}: ${d.total_units} units, ${money(paiseToRupees(d.cost_paise))}`}>
                               <span className="text-[10px] font-bold text-muted">{d.total_units}</span>
                               <div className="w-full max-w-8 rounded-t bg-navy" style={{ height: `${Math.max(8, (d.total_units / maxU) * 86)}px` }} />
                               <span className="text-[10px] font-semibold text-muted">{Number(d.work_date.slice(8))}</span>
@@ -1116,7 +1116,7 @@ export default function PdfTemplates({
                     <select value={selectedTxnId} onChange={e => setSelectedTxnId(e.target.value)} className="min-h-11 text-sm">
                       {txns.filter(x => x.type !== 'opening' && x.type !== 'reversal').map(tx => (
                         <option key={tx.id} value={tx.id}>
-                          {tx.txn_date} · {tx.worker_name} · {tx.type} · {money(paiseToRupees(tx.amount_paise))}
+                          {formatDateDMY(tx.txn_date)} · {tx.worker_name} · {tx.type} · {money(paiseToRupees(tx.amount_paise))}
                         </option>
                       ))}
                     </select>
@@ -1128,7 +1128,7 @@ export default function PdfTemplates({
                     <div className="border-b-2 border-dashed border-line pb-3 text-center">
                       <div className="text-[11px] font-extrabold tracking-widest text-navy uppercase">{t(['भुगतान रसीद', 'PAYMENT RECEIPT'])}</div>
                       <h3 className="mt-1 text-xl font-extrabold text-navy">{receipt.business_name}</h3>
-                      <p className="text-xs text-[#5b6470]">{receipt.txn_date} · #{String(receipt.transaction_id).slice(0, 8).toUpperCase()}</p>
+                      <p className="text-xs text-[#5b6470]">{formatDateDMY(receipt.txn_date)} · #{String(receipt.transaction_id).slice(0, 8).toUpperCase()}</p>
                     </div>
                     <div className="space-y-2 text-sm">
                       <div className="flex justify-between"><span className="text-[#5b6470]">{t(['मज़दूर', 'Worker'])}</span><strong>{receipt.worker_name}</strong></div>

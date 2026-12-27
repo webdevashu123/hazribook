@@ -99,6 +99,13 @@ function rgb(hex: string): string {
   return `${r.toFixed(3)} ${g.toFixed(3)} ${b.toFixed(3)}`;
 }
 
+function formatDateDMY(value: string | null | undefined): string {
+  if (!value) return '-';
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value).trim());
+  if (!m) return String(value);
+  return `${m[3]}-${m[2]}-${m[1]}`;
+}
+
 function monthTitleAscii(periodStart: string): string {
   const d = new Date(`${periodStart.slice(0, 7)}-15T12:00:00Z`);
   if (Number.isNaN(d.getTime())) return periodStart.slice(0, 7);
@@ -227,7 +234,7 @@ export function buildWorkerStatementPdf(data: StatementPdfInput): Buffer {
   y += 14;
   c.text(truncateText(data.business_name, 38), MARGIN, y, { size: 20, bold: true, color: NAVY });
   y += 24;
-  c.text(`${data.period_start}  ->  ${data.period_end}`, MARGIN, y, { size: 8.5, color: MUTED });
+  c.text(`${formatDateDMY(data.period_start)}  ->  ${formatDateDMY(data.period_end)}`, MARGIN, y, { size: 8.5, color: MUTED });
   y += 16;
   c.line(MARGIN, y, PAGE_W - MARGIN, y, NAVY, 2.5);
   y += 14;
@@ -387,7 +394,7 @@ export function buildWorkerStatementPdf(data: StatementPdfInput): Buffer {
     const shownWork = data.work_done.slice(0, 6);
     for (const w of shownWork) {
       c.rect(wx, wy, ww, rowH, { fill: '#ffffff', stroke: LINE, lineWidth: 0.6 });
-      c.text(w.work_date, wx + 6, wy + 6, { size: 7.6, color: MUTED });
+      c.text(formatDateDMY(w.work_date), wx + 6, wy + 6, { size: 7.6, color: MUTED });
       c.text(truncateText(w.work_type, 18), wx + 62, wy + 6, { size: 7.8, color: INK });
       c.text(`${w.quantity} ${w.unit}`, wx + ww - 6, wy + 6, { size: 7.8, bold: true, color: INK, align: 'right' });
       wy += rowH;
@@ -438,7 +445,7 @@ export function buildWorkerStatementPdf(data: StatementPdfInput): Buffer {
     for (const tx of shownTxns) {
       const trH = 19;
       c.rect(MARGIN, y, CONTENT_W, trH, { fill: '#ffffff', stroke: LINE, lineWidth: 0.55 });
-      c.text(tx.txn_date, MARGIN + 8, y + 5.5, { size: 8, color: MUTED });
+      c.text(formatDateDMY(tx.txn_date), MARGIN + 8, y + 5.5, { size: 8, color: MUTED });
       const typeTitle = tx.type.charAt(0).toUpperCase() + tx.type.slice(1);
       c.text(typeTitle, MARGIN + 84, y + 5.5, { size: 8, bold: true, color: INK });
       c.text((tx.mode ?? '-').toUpperCase(), MARGIN + 158, y + 5.5, { size: 7.8, color: MUTED });

@@ -14,7 +14,7 @@ import PdfTemplates from './PdfTemplates'
 import { WorkerForm } from './MobileOnboarding'
 import type { NewWorker } from './MobileOnboarding'
 import { apiFetch, clearTokens, flushOutbox, getAccessToken, getOutbox, todayIST } from './lib/api'
-import { mapApiWorker, monthBoundsOf, paiseToRupees, rupeesToPaise } from './lib/types'
+import { formatDateDMY, mapApiWorker, monthBoundsOf, paiseToRupees, rupeesToPaise } from './lib/types'
 import type {
   ApiInvite,
   ApiMember,
@@ -1364,7 +1364,7 @@ export default function App() {
             </label>
 
             <div className="rounded-xl bg-paper px-3 py-2 text-xs text-muted">
-              <strong className="text-primary">{t(['पुरानी एंट्री:', 'Original:'])}</strong> {editingTxn.worker_name} · {money(paiseToRupees(editingTxn.amount_paise))} · {editingTxn.type} ({editingTxn.txn_date})
+              <strong className="text-primary">{t(['पुरानी एंट्री:', 'Original:'])}</strong> {editingTxn.worker_name} · {money(paiseToRupees(editingTxn.amount_paise))} · {editingTxn.type} ({formatDateDMY(editingTxn.txn_date)})
             </div>
 
             <Action type="submit" disabled={savingEditTxn || editTxnWorkerIdx === null || !workers[editTxnWorkerIdx] || !(Number(editTxnAmount) > 0)}>
