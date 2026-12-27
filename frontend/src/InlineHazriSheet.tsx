@@ -161,10 +161,10 @@ export default function InlineHazriSheet({
     if (isLocked) return
     const prev = { ...draft }
     const next: Record<number, Hazri> = {}
-    for (const w of workers) next[w.id] = 1
+    for (const w of workers) next[w.id] = 1.5
     setDraft(next)
     setSavedCard(null)
-    showUndo(prev, t([`सब हाज़िर (${workers.length}) किया`, `Set all ${workers.length} Present`]))
+    showUndo(prev, t([`सब हाज़िर 1.5 (${workers.length}) किया`, `Set all ${workers.length} to 1.5`]))
   }
 
   const copyYesterday = async () => {
@@ -372,7 +372,7 @@ export default function InlineHazriSheet({
                   onClick={markAllPresent}
                   className="min-h-10 flex-1 rounded-xl bg-navy px-3 text-xs font-bold text-white active:scale-[0.98] disabled:opacity-50"
                 >
-                  {t(['सब हाज़िर (1)', 'All Present (1)'])}
+                  {t(['सब हाज़िर (1.5)', 'All Present (1.5)'])}
                 </button>
                 <button
                   type="button"

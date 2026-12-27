@@ -4884,65 +4884,89 @@ var require_statementPdf = __commonJS({
     function buildWorkerStatementPdf(data) {
       const c = new PdfCanvas();
       let y = 34;
+      const NAVY_DEEP = "#13263e";
       const NAVY = "#1f3a5f";
+      const ORANGE = "#f28c28";
       const SOFT_NAVY = "#edf2f7";
-      const PAPER = "#f7f5f2";
+      const PAPER = "#f7f8fa";
       const LINE = "#d8dee6";
       const MUTED = "#5b6470";
       const INK = "#1a1a1a";
       const RED = "#c62828";
       const GREEN = "#2e7d32";
-      c.text(`MONTHLY WORKER STATEMENT  |  ${monthTitleAscii(data.period_start)}`, MARGIN, y, {
-        size: 8.5,
+      const TEAL = "#00695f";
+      c.rect(0, 0, PAGE_W, 88, { fill: NAVY_DEEP });
+      c.rect(0, 88, PAGE_W, 5, { fill: ORANGE });
+      c.rect(PAGE_W - MARGIN - 46, 22, 46, 46, { fill: ORANGE });
+      c.text("HB", PAGE_W - MARGIN - 23, 36, { size: 17, bold: true, color: "#1e1206", align: "center" });
+      c.text(`MONTHLY WORKER STATEMENT  |  ${monthTitleAscii(data.period_start)}`, MARGIN, 21, {
+        size: 8.2,
         bold: true,
-        color: NAVY
+        color: "#ffd8a8"
       });
-      c.rect(PAGE_W - MARGIN - 42, y - 2, 42, 42, { fill: NAVY });
-      c.text("HB", PAGE_W - MARGIN - 21, y + 12, { size: 14, bold: true, color: "#ffffff", align: "center" });
-      y += 14;
-      c.text(truncateText(data.business_name, 38), MARGIN, y, { size: 20, bold: true, color: NAVY });
-      y += 24;
-      c.text(`${formatDateDMY(data.period_start)}  ->  ${formatDateDMY(data.period_end)}`, MARGIN, y, { size: 8.5, color: MUTED });
-      y += 16;
-      c.line(MARGIN, y, PAGE_W - MARGIN, y, NAVY, 2.5);
-      y += 14;
-      c.rect(MARGIN, y, CONTENT_W, 50, { fill: PAPER, stroke: LINE, lineWidth: 0.8 });
-      c.text(truncateText(data.worker.name, 32), MARGIN + 14, y + 11, { size: 14, bold: true, color: NAVY });
+      c.text(truncateText(data.business_name, 34), MARGIN, 35, { size: 22, bold: true, color: "#ffffff" });
+      const subHeader = [
+        `${formatDateDMY(data.period_start)} -> ${formatDateDMY(data.period_end)}`,
+        data.site_name ? truncateText(data.site_name, 26) : ""
+      ].filter(Boolean).join("  |  ");
+      c.text(subHeader, MARGIN, 64, { size: 8.8, color: "#cfe0f5" });
+      y = 108;
+      c.rect(MARGIN, y, CONTENT_W, 54, { fill: PAPER, stroke: LINE, lineWidth: 0.9 });
+      const initials = toPdfAscii(data.worker.name).split(/\s+/).filter(Boolean).slice(0, 2).map((s) => s[0]).join("").toUpperCase() || "W";
+      c.rect(MARGIN + 12, y + 10, 34, 34, { fill: NAVY });
+      c.text(initials, MARGIN + 29, y + 20, { size: 12.5, bold: true, color: "#ffffff", align: "center" });
+      c.text(truncateText(data.worker.name, 30), MARGIN + 56, y + 11, { size: 14.5, bold: true, color: NAVY });
       const metaParts = [
         data.worker.category ? data.worker.category.charAt(0).toUpperCase() + data.worker.category.slice(1) : "",
-        data.worker.phone_e164 ?? "",
-        data.site_name ?? ""
+        data.worker.phone_e164 ?? ""
       ].filter(Boolean);
-      c.text(truncateText(metaParts.join(" | "), 56), MARGIN + 14, y + 30, { size: 8.5, color: MUTED });
+      c.text(truncateText(metaParts.join("  |  "), 48), MARGIN + 56, y + 31, { size: 8.6, color: MUTED });
       if (data.worker.current_rate_paise != null) {
         const unitLbl = data.worker.current_rate_type === "month" ? "mo" : "day";
-        c.text(`${rs(data.worker.current_rate_paise)}/${unitLbl}`, PAGE_W - MARGIN - 14, y + 12, {
-          size: 12.5,
+        c.rect(PAGE_W - MARGIN - 112, y + 9, 100, 36, { fill: "#fff5e8", stroke: "#f0c28f", lineWidth: 0.8 });
+        c.text("RATE", PAGE_W - MARGIN - 62, y + 14, { size: 6.8, bold: true, color: "#8d4e13", align: "center" });
+        c.text(`${rs(data.worker.current_rate_paise)}/${unitLbl}`, PAGE_W - MARGIN - 62, y + 25, {
+          size: 11.2,
           bold: true,
           color: NAVY,
-          align: "right"
+          align: "center"
         });
       }
-      c.text(`${data.totals.days_worked} days | ${data.totals.total_units} units`, PAGE_W - MARGIN - 14, y + 30, {
-        size: 8.5,
-        color: MUTED,
-        align: "right"
-      });
-      y += 64;
+      y += 66;
+      const paidOutTotal = Number(data.totals.paymentsPaise ?? 0) + Number(data.totals.advancesPaise ?? 0);
+      const kpis = [
+        { lbl: "DAYS WORKED", val: String(data.totals.days_worked), bg: "#ffffff", color: NAVY },
+        { lbl: "TOTAL UNITS", val: String(data.totals.total_units), bg: "#e4f6f2", color: TEAL },
+        { lbl: "TOTAL EARNED", val: rs(data.totals.earnedPaise), bg: SOFT_NAVY, color: NAVY }
+      ];
+      if (paidOutTotal > 0) {
+        kpis.push({ lbl: "PAID / ADVANCE", val: rs(paidOutTotal), bg: "#fff5f4", color: RED });
+      }
+      const kGap = 8;
+      const kW = (CONTENT_W - kGap * (kpis.length - 1)) / kpis.length;
+      for (let i = 0; i < kpis.length; i++) {
+        const k = kpis[i];
+        const kx = MARGIN + i * (kW + kGap);
+        c.rect(kx, y, kW, 40, { fill: k.bg, stroke: LINE, lineWidth: 0.7 });
+        c.text(k.lbl, kx + kW / 2, y + 7, { size: 6.8, bold: true, color: MUTED, align: "center" });
+        c.text(k.val, kx + kW / 2, y + 19, { size: 12.2, bold: true, color: k.color, align: "center" });
+      }
+      y += 54;
       c.text("MONTHLY ATTENDANCE CALENDAR", MARGIN, y, { size: 8.5, bold: true, color: NAVY });
       const legends = [
-        { lbl: "1=Full", bg: "#eaf5e9", fg: "#2e7d32", w: 40 },
-        { lbl: "0.5=Half", bg: "#fff3d9", fg: "#805100", w: 48 },
-        { lbl: "1.5/2=OT", bg: "#eaf0fa", fg: "#1f3a5f", w: 50 },
-        { lbl: "A=Absent", bg: "#ffefed", fg: "#c62828", w: 52 }
+        { lbl: "1=Full", bg: "#eaf5e9", fg: GREEN, w: 38 },
+        { lbl: "0.5=Half", bg: "#fff3d9", fg: "#805100", w: 46 },
+        { lbl: "1.5=OT", bg: "#e4f6f2", fg: TEAL, w: 40 },
+        { lbl: "2=2x", bg: "#eaf0fa", fg: NAVY, w: 34 },
+        { lbl: "A=Abs", bg: "#ffefed", fg: RED, w: 38 }
       ];
       let lx = PAGE_W - MARGIN;
       for (let i = legends.length - 1; i >= 0; i--) {
         const lg = legends[i];
         lx -= lg.w;
         c.rect(lx, y - 3, lg.w, 13, { fill: lg.bg });
-        c.text(lg.lbl, lx + lg.w / 2, y, { size: 7, bold: true, color: lg.fg, align: "center" });
-        lx -= 5;
+        c.text(lg.lbl, lx + lg.w / 2, y, { size: 6.7, bold: true, color: lg.fg, align: "center" });
+        lx -= 4;
       }
       y += 16;
       const ym = data.period_start.slice(0, 7);
@@ -4954,7 +4978,7 @@ var require_statementPdf = __commonJS({
       const cols = 7;
       const gap = 4;
       const cellW = (CONTENT_W - gap * (cols - 1)) / cols;
-      const cellH = 31;
+      const cellH = 26;
       const rowsCount = Math.ceil(totalDays / cols);
       for (let d = 1; d <= totalDays; d++) {
         const idx = d - 1;
@@ -4991,8 +5015,8 @@ var require_statementPdf = __commonJS({
           }
         }
         c.rect(cx, cy, cellW, cellH, { fill: bg, stroke: border, lineWidth: 0.7 });
-        c.text(String(d), cx + cellW / 2, cy + 4.5, { size: 7, color: "#6b7280", align: "center" });
-        c.text(u === void 0 ? "-" : u === 0 ? "A" : String(u), cx + cellW / 2, cy + 15.5, {
+        c.text(String(d), cx + cellW / 2, cy + 3.5, { size: 6.8, color: "#6b7280", align: "center" });
+        c.text(u === void 0 ? "-" : u === 0 ? "A" : String(u), cx + cellW / 2, cy + 12.5, {
           size: 9.5,
           bold: u !== void 0,
           color: fg,
@@ -5147,27 +5171,32 @@ var require_statementPdf = __commonJS({
         line2Parts.push(`Payments: -${rs(t.paymentsPaise)}`);
       if (t.deductionsPaise > 0)
         line2Parts.push(`Deduction: -${rs(t.deductionsPaise)}`);
+      const isDue = t.balancePaise > 0;
+      const isAdv = t.balancePaise < 0;
+      const heroBg = isDue ? "#fff3f2" : isAdv ? "#effaf0" : SOFT_NAVY;
+      const heroBorder = isDue ? "#e7b1ad" : isAdv ? "#a7d7a6" : NAVY;
+      const heroAccent = isDue ? RED : isAdv ? GREEN : NAVY;
       const boxH = line2Parts.length > 0 ? 64 : 54;
-      c.rect(MARGIN, y, CONTENT_W, boxH, { fill: SOFT_NAVY, stroke: NAVY, lineWidth: 1.5 });
+      c.rect(MARGIN, y, CONTENT_W, boxH, { fill: heroBg, stroke: heroBorder, lineWidth: 1.2 });
+      c.rect(MARGIN, y, 5, boxH, { fill: heroAccent });
       const textY1 = line2Parts.length > 0 ? y + 17 : y + 22;
-      c.text(line1Parts.join("  |  "), MARGIN + 16, textY1, { size: 9.2, bold: true, color: INK });
+      c.text(line1Parts.join("  |  "), MARGIN + 18, textY1, { size: 9.2, bold: true, color: INK });
       if (line2Parts.length > 0) {
-        c.text(line2Parts.join("  |  "), MARGIN + 16, y + 35, { size: 9.2, bold: true, color: INK });
+        c.text(line2Parts.join("  |  "), MARGIN + 18, y + 36, { size: 9.2, bold: true, color: INK });
       }
-      const isDue = t.balancePaise >= 0;
-      c.text(isDue ? "BALANCE DUE (DENA HAI)" : "ADVANCE EXCESS (LENA HAI)", PAGE_W - MARGIN - 16, y + (line2Parts.length > 0 ? 13 : 10), { size: 8, bold: true, color: NAVY, align: "right" });
-      c.text(rs(Math.abs(t.balancePaise)), PAGE_W - MARGIN - 16, y + (line2Parts.length > 0 ? 27 : 22), {
-        size: 21,
+      c.text(isDue ? "BALANCE DUE (DENA HAI)" : isAdv ? "ADVANCE EXCESS (LENA HAI)" : "SETTLED (CHUKTA)", PAGE_W - MARGIN - 16, y + (line2Parts.length > 0 ? 13 : 10), { size: 7.8, bold: true, color: NAVY, align: "right" });
+      c.text(rs(Math.abs(t.balancePaise)), PAGE_W - MARGIN - 16, y + (line2Parts.length > 0 ? 27 : 21), {
+        size: 22,
         bold: true,
-        color: isDue ? RED : GREEN,
+        color: heroAccent,
         align: "right"
       });
-      const sigY = Math.max(y + boxH + 46, PAGE_H - 76);
+      const sigY = Math.max(y + boxH + 40, PAGE_H - 76);
       c.line(MARGIN + 20, sigY, MARGIN + 210, sigY, INK, 0.8);
       c.text("Worker Signature", MARGIN + 115, sigY + 6, { size: 8.5, bold: true, color: MUTED, align: "center" });
       c.line(PAGE_W - MARGIN - 210, sigY, PAGE_W - MARGIN - 20, sigY, INK, 0.8);
       c.text("Contractor Signature", PAGE_W - MARGIN - 115, sigY + 6, { size: 8.5, bold: true, color: MUTED, align: "center" });
-      c.text("Generated by HazriBook", PAGE_W / 2, PAGE_H - 30, { size: 7.5, color: "#8a94a0", align: "center" });
+      c.text("Powered by HazriBook  |  Digital Site Register", PAGE_W / 2, PAGE_H - 30, { size: 7.5, color: "#7b8794", align: "center" });
       const contentStream = c.buildStream();
       const streamLen = Buffer.byteLength(contentStream, "latin1");
       const objects = [
