@@ -62,8 +62,11 @@ export default function InlineHazriSheet({
   const [undoTimerMsg, setUndoTimerMsg] = useState<string | null>(null)
   const [savedCard, setSavedCard] = useState<{ present: number; absent: number; units: number; cost: number } | null>(null)
   const [focusedIdx, setFocusedIdx] = useState<number>(0)
+  const [justMarked, setJustMarked] = useState<{ id: number; value: number; at: number } | null>(null)
+  const [holdingIds, setHoldingIds] = useState<Record<number, boolean>>({})
   const longPressTimer = useRef<number | null>(null)
   const undoTimeout = useRef<number | null>(null)
+  const holdTimers = useRef<Record<number, number>>({})
   const t = (c: Copy) => copyAt(en, c)
 
   useEffect(() => {
@@ -103,24 +106,26 @@ export default function InlineHazriSheet({
     const items = workers.filter(w => {
       const match = !q || [...w.name, ...roles[w.role]].some(s => s.toLowerCase().includes(q))
       if (!match) return false
+      // Keep just-marked row briefly visible on the Pending filter so user sees the selected color!
+      if (filter === 'pending' && holdingIds[w.id]) return true
       const m = currentMark(w.id)
       if (filter === 'pending') return m === null
       if (filter === 'present') return m !== null && m > 0
       if (filter === 'absent') return m === 0
       return true
     })
-    // HZ-9: Pending workers first by default!
+    // HZ-9: Pending workers first based on SAVED state so rows NEVER jump instantly on tap!
     items.sort((a, b) => {
       if (sortPendingFirst) {
-        const aP = currentMark(a.id) === null ? 0 : 1
-        const bP = currentMark(b.id) === null ? 0 : 1
+        const aP = getMark(day, a.id) === null ? 0 : 1
+        const bP = getMark(day, b.id) === null ? 0 : 1
         if (aP !== bP) return aP - bP
       }
       return a.name[en ? 1 : 0].localeCompare(b.name[en ? 1 : 0])
     })
     return items
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workers, query, filter, sortPendingFirst, draft, day, en])
+  }, [workers, query, filter, sortPendingFirst, day, en, getMark, holdingIds, filter === 'all' ? 0 : draft])
 
   const showUndo = (prev: Record<number, Hazri | null>, message: string) => {
     if (undoTimeout.current) window.clearTimeout(undoTimeout.current)
@@ -135,7 +140,20 @@ export default function InlineHazriSheet({
   const markOne = (workerId: number, value: number) => {
     if (isLocked) return
     setDraft(old => ({ ...old, [workerId]: value }))
+    setJustMarked({ id: workerId, value, at: Date.now() })
     setSavedCard(null)
+    // Hold row visible for 1.1s on filtered views so user clearly sees the selected color!
+    setHoldingIds(old => ({ ...old, [workerId]: true }))
+    if (holdTimers.current[workerId]) window.clearTimeout(holdTimers.current[workerId])
+    holdTimers.current[workerId] = window.setTimeout(() => {
+      setHoldingIds(old => {
+        if (!old[workerId]) return old
+        const next = { ...old }
+        delete next[workerId]
+        return next
+      })
+      setJustMarked(cur => (cur?.id === workerId ? null : cur))
+    }, 1100)
   }
 
   const markAllPresent = () => {
@@ -378,12 +396,20 @@ export default function InlineHazriSheet({
                     const wageToday = w.monthly ? 0 : w.rate * (m ?? 0)
                     const isDirty = Object.hasOwn(draft, w.id)
                     const isFocused = idx === focusedIdx
+                    const isJustMarked = justMarked?.id === w.id
                     return (
                       <li
                         key={w.id}
-                        className={`px-3 py-2.5 transition sm:px-4 ${
-                          isDirty ? 'bg-[#fffaf2]' : isFocused ? 'bg-soft/45' : 'hover:bg-paper/60'
+                        className={`px-3 py-2.5 transition-all duration-500 ease-out sm:px-4 ${
+                          isJustMarked ? 'hb-row-confirm' : isFocused && !isDirty ? 'bg-soft/45' : 'hover:bg-paper/60'
                         }`}
+                        style={
+                          isJustMarked && activeOpt
+                            ? { backgroundColor: activeOpt.tint }
+                            : isDirty && activeOpt
+                            ? { backgroundColor: `color-mix(in srgb, ${activeOpt.tint} 55%, var(--surface))` }
+                            : undefined
+                        }
                       >
                         <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
                           {/* Row Top: Avatar + Name + Role + Rate + Color-coded Status Badge */}
@@ -442,7 +468,9 @@ export default function InlineHazriSheet({
                                   onPointerLeave={clearLongPress}
                                   onPointerCancel={clearLongPress}
                                   onClick={() => markOne(w.id, opt.value)}
-                                  className="flex min-h-12 items-center justify-center rounded-xl border-[1.5px] text-sm font-extrabold tabular-nums transition active:scale-95 disabled:opacity-50"
+                                  className={`flex min-h-12 items-center justify-center rounded-xl border-[1.5px] text-sm font-extrabold tabular-nums transition-all duration-300 ease-out active:scale-95 disabled:opacity-50 ${
+                                    selected && isJustMarked ? 'hb-mark-pop' : ''
+                                  }`}
                                   style={selected ? {
                                     backgroundColor: opt.color,
                                     borderColor: opt.color,
