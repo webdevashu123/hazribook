@@ -225,29 +225,27 @@ export function buildWorkerStatementPdf(data: StatementPdfInput): Buffer {
   const GREEN = '#2e7d32';
   const TEAL = '#00695f';
 
-  // 1. FULL-BLEED PREMIUM NAVY HEADER BANNER + ORANGE ACCENT BAR
-  c.rect(0, 0, PAGE_W, 88, { fill: NAVY_DEEP });
-  c.rect(0, 88, PAGE_W, 5, { fill: ORANGE });
-  // Monogram HB badge (orange accent)
-  c.rect(PAGE_W - MARGIN - 46, 22, 46, 46, { fill: ORANGE });
-  c.text('HB', PAGE_W - MARGIN - 23, 36, { size: 17, bold: true, color: '#1e1206', align: 'center' });
+  // 1. COMPACT FULL-BLEED NAVY HEADER BANNER + ORANGE ACCENT BAR (no Site name, no HB badge)
+  c.rect(0, 0, PAGE_W, 68, { fill: NAVY_DEEP });
+  c.rect(0, 68, PAGE_W, 4, { fill: ORANGE });
 
-  c.text(`MONTHLY WORKER STATEMENT  |  ${monthTitleAscii(data.period_start)}`, MARGIN, 21, {
-    size: 8.2,
+  c.text(`MONTHLY WORKER STATEMENT  |  ${monthTitleAscii(data.period_start)}`, MARGIN, 15, {
+    size: 7.8,
     bold: true,
     color: '#ffd8a8',
   });
-  c.text(truncateText(data.business_name, 34), MARGIN, 35, { size: 22, bold: true, color: '#ffffff' });
-  const subHeader = [
-    `${formatDateDMY(data.period_start)} -> ${formatDateDMY(data.period_end)}`,
-    data.site_name ? truncateText(data.site_name, 26) : '',
-  ].filter(Boolean).join('  |  ');
-  c.text(subHeader, MARGIN, 64, { size: 8.8, color: '#cfe0f5' });
+  c.text(truncateText(data.business_name, 36), MARGIN, 29, { size: 20, bold: true, color: '#ffffff' });
+  c.text(`${formatDateDMY(data.period_start)} -> ${formatDateDMY(data.period_end)}`, PAGE_W - MARGIN, 36, {
+    size: 8.8,
+    bold: true,
+    color: '#cfe0f5',
+    align: 'right',
+  });
 
-  y = 108;
+  y = 86;
 
-  // 2. WORKER PROFILE CARD WITH INITIALS BADGE + RATE BOX
-  c.rect(MARGIN, y, CONTENT_W, 54, { fill: PAPER, stroke: LINE, lineWidth: 0.9 });
+  // 2. COMPACT WORKER PROFILE CARD (no category/Labour label)
+  c.rect(MARGIN, y, CONTENT_W, 48, { fill: PAPER, stroke: LINE, lineWidth: 0.9 });
   const initials = toPdfAscii(data.worker.name)
     .split(/\s+/)
     .filter(Boolean)
@@ -255,30 +253,28 @@ export function buildWorkerStatementPdf(data: StatementPdfInput): Buffer {
     .map((s) => s[0])
     .join('')
     .toUpperCase() || 'W';
-  c.rect(MARGIN + 12, y + 10, 34, 34, { fill: NAVY });
-  c.text(initials, MARGIN + 29, y + 20, { size: 12.5, bold: true, color: '#ffffff', align: 'center' });
+  c.rect(MARGIN + 11, y + 9, 30, 30, { fill: NAVY });
+  c.text(initials, MARGIN + 26, y + 18, { size: 11.5, bold: true, color: '#ffffff', align: 'center' });
 
-  c.text(truncateText(data.worker.name, 30), MARGIN + 56, y + 11, { size: 14.5, bold: true, color: NAVY });
-  const metaParts = [
-    data.worker.category ? data.worker.category.charAt(0).toUpperCase() + data.worker.category.slice(1) : '',
-    data.worker.phone_e164 ?? '',
-  ].filter(Boolean);
-  c.text(truncateText(metaParts.join('  |  '), 48), MARGIN + 56, y + 31, { size: 8.6, color: MUTED });
+  c.text(truncateText(data.worker.name, 32), MARGIN + 51, y + 10, { size: 14, bold: true, color: NAVY });
+  if (data.worker.phone_e164) {
+    c.text(toPdfAscii(data.worker.phone_e164), MARGIN + 51, y + 29, { size: 8.6, color: MUTED });
+  }
 
   if (data.worker.current_rate_paise != null) {
     const unitLbl = data.worker.current_rate_type === 'month' ? 'mo' : 'day';
-    c.rect(PAGE_W - MARGIN - 112, y + 9, 100, 36, { fill: '#fff5e8', stroke: '#f0c28f', lineWidth: 0.8 });
-    c.text('RATE', PAGE_W - MARGIN - 62, y + 14, { size: 6.8, bold: true, color: '#8d4e13', align: 'center' });
-    c.text(`${rs(data.worker.current_rate_paise)}/${unitLbl}`, PAGE_W - MARGIN - 62, y + 25, {
-      size: 11.2,
+    c.rect(PAGE_W - MARGIN - 108, y + 8, 97, 32, { fill: '#fff5e8', stroke: '#f0c28f', lineWidth: 0.8 });
+    c.text('RATE', PAGE_W - MARGIN - 59.5, y + 12, { size: 6.4, bold: true, color: '#8d4e13', align: 'center' });
+    c.text(`${rs(data.worker.current_rate_paise)}/${unitLbl}`, PAGE_W - MARGIN - 59.5, y + 22, {
+      size: 10.6,
       bold: true,
       color: NAVY,
       align: 'center',
     });
   }
-  y += 66;
+  y += 58;
 
-  // 2B. MINI STAT STRIP (3 or 4 glanceable KPI cards)
+  // 2B. COMPACT MINI STAT STRIP (3 or 4 glanceable KPI cards)
   const paidOutTotal = Number(data.totals.paymentsPaise ?? 0) + Number(data.totals.advancesPaise ?? 0);
   const kpis: Array<{ lbl: string; val: string; bg: string; color: string }> = [
     { lbl: 'DAYS WORKED', val: String(data.totals.days_worked), bg: '#ffffff', color: NAVY },
@@ -293,11 +289,11 @@ export function buildWorkerStatementPdf(data: StatementPdfInput): Buffer {
   for (let i = 0; i < kpis.length; i++) {
     const k = kpis[i];
     const kx = MARGIN + i * (kW + kGap);
-    c.rect(kx, y, kW, 40, { fill: k.bg, stroke: LINE, lineWidth: 0.7 });
-    c.text(k.lbl, kx + kW / 2, y + 7, { size: 6.8, bold: true, color: MUTED, align: 'center' });
-    c.text(k.val, kx + kW / 2, y + 19, { size: 12.2, bold: true, color: k.color, align: 'center' });
+    c.rect(kx, y, kW, 34, { fill: k.bg, stroke: LINE, lineWidth: 0.7 });
+    c.text(k.lbl, kx + kW / 2, y + 5.5, { size: 6.4, bold: true, color: MUTED, align: 'center' });
+    c.text(k.val, kx + kW / 2, y + 16, { size: 11.4, bold: true, color: k.color, align: 'center' });
   }
-  y += 54;
+  y += 46;
 
   // 3. MONTHLY ATTENDANCE CALENDAR (1-31)
   c.text('MONTHLY ATTENDANCE CALENDAR', MARGIN, y, { size: 8.5, bold: true, color: NAVY });

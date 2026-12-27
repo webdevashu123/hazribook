@@ -553,32 +553,27 @@ export default function PdfTemplates({
                 {t(['स्टेटमेंट देखने के लिए एक मज़दूर चुनें।', 'Select a worker to generate their statement.'])}
               </div>
             ) : (
-              <article data-print-report className="mx-auto w-full max-w-[740px] overflow-hidden rounded-2xl border border-[#d4dce6] bg-white text-[#1a1a1a] shadow-[0_12px_36px_rgba(20,40,68,0.1)]">
-                {/* Premium Navy Header Banner with Orange Accent Strip */}
-                <header className="relative overflow-hidden bg-gradient-to-br from-[#13263e] via-[#1f3a5f] to-[#2a4f80] px-5 py-6 text-white sm:px-8">
-                  <div className="pointer-events-none absolute -top-10 -right-10 size-40 rounded-full bg-[#f28c28]/20 blur-2xl" />
-                  <div className="relative flex items-start justify-between gap-4">
+              <article data-print-report className="mx-auto w-full max-w-[720px] overflow-hidden rounded-2xl border border-[#d4dce6] bg-white text-[#1a1a1a] shadow-[0_10px_28px_rgba(20,40,68,0.09)] print:max-w-none print:rounded-none print:border-0 print:shadow-none">
+                {/* Compact Navy Header Banner (no Site name, no HB badge) */}
+                <header className="bg-gradient-to-br from-[#13263e] via-[#1f3a5f] to-[#2a4f80] px-5 py-4 text-white sm:px-6">
+                  <div className="flex flex-wrap items-end justify-between gap-2">
                     <div className="min-w-0">
-                      <span className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-white/10 px-2.5 py-0.5 text-[10px] font-extrabold tracking-wider text-[#ffd8a8] uppercase">
+                      <span className="inline-flex items-center rounded-full border border-white/25 bg-white/10 px-2.5 py-0.5 text-[10px] font-extrabold tracking-wider text-[#ffd8a8] uppercase">
                         {t(['मासिक मज़दूर स्टेटमेंट', 'Monthly Worker Statement'])} · {monthTitle(selectedMonth, en)}
                       </span>
-                      <h2 className="mt-2 truncate text-2xl font-extrabold tracking-tight text-white sm:text-[26px]">
+                      <h2 className="mt-1.5 truncate text-xl font-extrabold tracking-tight text-white sm:text-2xl">
                         {statement.business_name}
                       </h2>
-                      <p className="mt-1 text-xs font-medium text-[#cfe0f5] tabular-nums">
-                        {formatDateDMY(statement.period_start)} → {formatDateDMY(statement.period_end)}
-                        {siteName && !scopeAllSites ? ` · ${siteName}` : ''}
-                      </p>
                     </div>
-                    <div className="grid size-13 shrink-0 place-items-center rounded-2xl bg-[#f28c28] text-lg font-black text-[#1e1206] shadow-lg">
-                      HB
-                    </div>
+                    <p className="shrink-0 text-xs font-semibold text-[#cfe0f5] tabular-nums">
+                      {formatDateDMY(statement.period_start)} → {formatDateDMY(statement.period_end)}
+                    </p>
                   </div>
                 </header>
-                <div className="h-1.5 w-full bg-gradient-to-r from-[#f28c28] via-[#ffb15e] to-[#1f3a5f]" />
+                <div className="h-1 w-full bg-gradient-to-r from-[#f28c28] via-[#ffb15e] to-[#1f3a5f]" />
 
-                <div className="space-y-5 p-5 sm:p-7">
-                  {/* Worker Profile Card with Initials Avatar */}
+                <div className="space-y-3.5 p-4 sm:p-5">
+                  {/* Compact Worker Profile Card (no category/Labour pill) */}
                   {(() => {
                     const wName = String(statement.worker?.name ?? 'Worker')
                     const initials = wName.split(/\s+/).filter(Boolean).slice(0, 2).map(s => s[0]).join('').toUpperCase() || 'W'
@@ -586,47 +581,44 @@ export default function PdfTemplates({
                     const hasPaidStat = paidAmt > 0
                     return (
                       <>
-                        <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#e3e7ed] bg-[#f8f9fb] p-4">
-                          <div className="flex min-w-0 items-center gap-3.5">
-                            <div className="grid size-12 shrink-0 place-items-center rounded-2xl bg-navy text-base font-extrabold text-white shadow-sm">
+                        <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#e3e7ed] bg-[#f8f9fb] px-3.5 py-2.5">
+                          <div className="flex min-w-0 items-center gap-3">
+                            <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-navy text-sm font-extrabold text-white">
                               {initials}
                             </div>
                             <div className="min-w-0">
-                              <strong className="block truncate text-xl font-extrabold text-navy">{wName}</strong>
-                              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#5b6470]">
-                                <span className="rounded-md bg-white px-2 py-0.5 font-bold capitalize text-navy border border-[#e3e7ed]">{statement.worker?.category}</span>
-                                <span className="tabular-nums font-medium">{statement.worker?.phone_e164}</span>
-                              </div>
+                              <strong className="block truncate text-lg leading-tight font-extrabold text-navy">{wName}</strong>
+                              <div className="mt-0.5 text-xs font-medium text-[#5b6470] tabular-nums">{statement.worker?.phone_e164}</div>
                             </div>
                           </div>
                           {statement.worker?.current_rate_paise != null && (
-                            <div className="rounded-xl border border-[#f28c28]/35 bg-[#fff5e8] px-3.5 py-2 text-right">
-                              <div className="text-[10px] font-extrabold tracking-wide text-[#8d4e13] uppercase">{t(['दर', 'Rate'])}</div>
-                              <div className="text-lg leading-tight font-extrabold tabular-nums text-navy">
-                                {money(paiseToRupees(statement.worker.current_rate_paise))}<span className="text-xs font-bold text-[#5b6470]">/{statement.worker.current_rate_type === 'month' ? t(['माह', 'mo']) : t(['दिन', 'day'])}</span>
+                            <div className="rounded-lg border border-[#f28c28]/35 bg-[#fff5e8] px-3 py-1.5 text-right">
+                              <div className="text-[9px] font-extrabold tracking-wide text-[#8d4e13] uppercase">{t(['दर', 'Rate'])}</div>
+                              <div className="text-base leading-tight font-extrabold tabular-nums text-navy">
+                                {money(paiseToRupees(statement.worker.current_rate_paise))}<span className="text-[11px] font-bold text-[#5b6470]">/{statement.worker.current_rate_type === 'month' ? t(['माह', 'mo']) : t(['दिन', 'day'])}</span>
                               </div>
                             </div>
                           )}
                         </section>
 
-                        {/* Clean Mini Stat Strip */}
-                        <section className={`grid gap-2.5 ${hasPaidStat ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'}`}>
-                          <div className="rounded-xl border border-[#e3e7ed] bg-white px-3 py-2.5 text-center">
-                            <div className="text-[10px] font-bold tracking-wide text-[#5b6470] uppercase">{t(['दिन काम', 'Days'])}</div>
-                            <div className="mt-0.5 text-lg font-extrabold tabular-nums text-navy">{statement.totals?.days_worked ?? 0}</div>
+                        {/* Compact Mini Stat Strip */}
+                        <section className={`grid gap-2 ${hasPaidStat ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'}`}>
+                          <div className="rounded-xl border border-[#e3e7ed] bg-white px-2.5 py-2 text-center">
+                            <div className="text-[9.5px] font-bold tracking-wide text-[#5b6470] uppercase">{t(['दिन काम', 'Days'])}</div>
+                            <div className="text-base font-extrabold tabular-nums text-navy">{statement.totals?.days_worked ?? 0}</div>
                           </div>
-                          <div className="rounded-xl border border-[#e3e7ed] bg-white px-3 py-2.5 text-center">
-                            <div className="text-[10px] font-bold tracking-wide text-[#5b6470] uppercase">{t(['कुल यूनिट', 'Units'])}</div>
-                            <div className="mt-0.5 text-lg font-extrabold tabular-nums text-[#00695f]">{statement.totals?.total_units ?? 0}</div>
+                          <div className="rounded-xl border border-[#e3e7ed] bg-white px-2.5 py-2 text-center">
+                            <div className="text-[9.5px] font-bold tracking-wide text-[#5b6470] uppercase">{t(['कुल यूनिट', 'Units'])}</div>
+                            <div className="text-base font-extrabold tabular-nums text-[#00695f]">{statement.totals?.total_units ?? 0}</div>
                           </div>
-                          <div className="rounded-xl border border-[#e3e7ed] bg-[#edf2f7]/60 px-3 py-2.5 text-center">
-                            <div className="text-[10px] font-bold tracking-wide text-[#5b6470] uppercase">{t(['कुल कमाई', 'Earned'])}</div>
-                            <div className="mt-0.5 text-lg font-extrabold tabular-nums text-navy">{money(paiseToRupees(statement.totals?.earnedPaise ?? 0))}</div>
+                          <div className="rounded-xl border border-[#e3e7ed] bg-[#edf2f7]/60 px-2.5 py-2 text-center">
+                            <div className="text-[9.5px] font-bold tracking-wide text-[#5b6470] uppercase">{t(['कुल कमाई', 'Earned'])}</div>
+                            <div className="text-base font-extrabold tabular-nums text-navy">{money(paiseToRupees(statement.totals?.earnedPaise ?? 0))}</div>
                           </div>
                           {hasPaidStat && (
-                            <div className="rounded-xl border border-[#e3e7ed] bg-[#fff5f4] px-3 py-2.5 text-center">
-                              <div className="text-[10px] font-bold tracking-wide text-[#9f2323] uppercase">{t(['दिया गया', 'Paid / Adv'])}</div>
-                              <div className="mt-0.5 text-lg font-extrabold tabular-nums text-[#c62828]">{money(paiseToRupees(paidAmt))}</div>
+                            <div className="rounded-xl border border-[#e3e7ed] bg-[#fff5f4] px-2.5 py-2 text-center">
+                              <div className="text-[9.5px] font-bold tracking-wide text-[#9f2323] uppercase">{t(['दिया गया', 'Paid / Adv'])}</div>
+                              <div className="text-base font-extrabold tabular-nums text-[#c62828]">{money(paiseToRupees(paidAmt))}</div>
                             </div>
                           )}
                         </section>
@@ -634,30 +626,30 @@ export default function PdfTemplates({
                     )
                   })()}
 
-                  {/* Real 1–31 Attendance Calendar */}
-                  <section className="rounded-2xl border border-[#e3e7ed] bg-[#fafbfd] p-3.5 sm:p-4">
-                    <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="text-xs font-extrabold tracking-wide text-navy uppercase">
+                  {/* Compact 1–31 Attendance Calendar */}
+                  <section className="rounded-xl border border-[#e3e7ed] bg-[#fafbfd] p-3">
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
+                      <h3 className="text-[11px] font-extrabold tracking-wide text-navy uppercase">
                         {t(['महीने की हाज़री कैलेंडर', 'Monthly Attendance Calendar'])}
                       </h3>
-                      <div className="flex flex-wrap gap-1.5 text-[10px] font-bold">
-                        <span className="rounded-full bg-[#eaf5e9] px-2 py-0.5 text-[#2e7d32]">1 Full</span>
-                        <span className="rounded-full bg-[#fff3d9] px-2 py-0.5 text-[#805100]">0.5 Half</span>
-                        <span className="rounded-full bg-[#e4f6f2] px-2 py-0.5 text-[#00695f]">1.5 OT</span>
-                        <span className="rounded-full bg-[#eaf0fa] px-2 py-0.5 text-[#1f3a5f]">2 Double</span>
-                        <span className="rounded-full bg-[#ffefed] px-2 py-0.5 text-[#c62828]">A Absent</span>
+                      <div className="flex flex-wrap gap-1 text-[9.5px] font-bold">
+                        <span className="rounded-full bg-[#eaf5e9] px-1.5 py-0.5 text-[#2e7d32]">1 Full</span>
+                        <span className="rounded-full bg-[#fff3d9] px-1.5 py-0.5 text-[#805100]">0.5 Half</span>
+                        <span className="rounded-full bg-[#e4f6f2] px-1.5 py-0.5 text-[#00695f]">1.5 OT</span>
+                        <span className="rounded-full bg-[#eaf0fa] px-1.5 py-0.5 text-[#1f3a5f]">2 Double</span>
+                        <span className="rounded-full bg-[#ffefed] px-1.5 py-0.5 text-[#c62828]">A Absent</span>
                       </div>
                     </div>
-                    <div className="grid grid-cols-7 gap-1.5 text-center text-[11px] font-bold tabular-nums">
+                    <div className="grid grid-cols-7 gap-1 text-center text-[10.5px] font-bold tabular-nums">
                       {monthDates.map(d => {
                         const val = statementDayMap.get(d)
                         return (
                           <div
                             key={d}
-                            className={`rounded-xl border py-1.5 transition ${val === undefined ? 'border-[#e6e9ef] bg-white text-[#9aa3af]' : 'border-black/10 shadow-[0_1px_2px_rgba(0,0,0,0.04)]'} ${cellColorClass(val)}`}
+                            className={`rounded-lg border py-1 ${val === undefined ? 'border-[#e6e9ef] bg-white text-[#9aa3af]' : 'border-black/10'} ${cellColorClass(val)}`}
                           >
-                            <div className="text-[9px] font-semibold opacity-70">{Number(d.slice(8))}</div>
-                            <div className="text-xs font-extrabold">{val === undefined ? '–' : val === 0 ? 'A' : val}</div>
+                            <div className="text-[8.5px] leading-none font-semibold opacity-70">{Number(d.slice(8))}</div>
+                            <div className="mt-0.5 text-[11px] leading-none font-extrabold">{val === undefined ? '–' : val === 0 ? 'A' : val}</div>
                           </div>
                         )
                       })}
@@ -816,12 +808,12 @@ export default function PdfTemplates({
                     )
                   })()}
 
-                  <footer className="space-y-4 pt-6">
+                  <footer className="space-y-3 pt-3">
                     <div className="grid grid-cols-2 gap-10 text-center text-xs font-bold text-[#5b6470]">
-                      <div className="border-t border-[#1f3a5f]/40 pt-1.5">{t(['मज़दूर हस्ताक्षर', 'Worker Signature'])}</div>
-                      <div className="border-t border-[#1f3a5f]/40 pt-1.5">{t(['ठेकेदार हस्ताक्षर', 'Contractor Signature'])}</div>
+                      <div className="border-t border-[#1f3a5f]/40 pt-1">{t(['मज़दूर हस्ताक्षर', 'Worker Signature'])}</div>
+                      <div className="border-t border-[#1f3a5f]/40 pt-1">{t(['ठेकेदार हस्ताक्षर', 'Contractor Signature'])}</div>
                     </div>
-                    <div className="border-t border-[#e8ecf2] pt-2.5 text-center text-[10px] font-semibold tracking-wide text-[#8a94a0]">
+                    <div className="border-t border-[#e8ecf2] pt-2 text-center text-[10px] font-semibold tracking-wide text-[#8a94a0]">
                       HazriBook · {t(['डिजिटल साइट रजिस्टर', 'Digital Site Register'])}
                     </div>
                   </footer>
