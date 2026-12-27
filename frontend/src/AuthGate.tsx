@@ -293,9 +293,14 @@ export default function AuthGate({
                 <button
                   type="button"
                   onClick={() => setShowPwd(!showPwd)}
-                  className="absolute inset-y-0 right-2 my-auto h-8 rounded-lg px-2 text-xs font-bold text-primary hover:bg-soft"
+                  aria-label={showPwd ? (en ? 'Hide password' : 'पासवर्ड छिपाएँ') : (en ? 'Show password' : 'पासवर्ड दिखाएँ')}
+                  className="absolute inset-y-0 right-1 my-auto grid size-11 place-items-center rounded-lg text-primary hover:bg-soft"
                 >
-                  {showPwd ? (en ? 'Hide' : 'छिपाएँ') : (en ? 'Show' : 'देखें')}
+                  <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z" />
+                    <circle cx="12" cy="12" r="2.5" />
+                    {showPwd && <path d="m4 3 16 18" />}
+                  </svg>
                 </button>
               </div>
             </label>

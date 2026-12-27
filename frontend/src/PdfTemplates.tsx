@@ -72,7 +72,8 @@ export default function PdfTemplates({
   const [selectedMonth, setSelectedMonth] = useState(() => (day ?? sampleDate).slice(0, 7))
   const [scopeAllSites, setScopeAllSites] = useState(false)
   const [selectedWorkerId, setSelectedWorkerId] = useState(initialWorkerApiId ?? workers?.[0]?.apiId ?? '')
-  const [selectedTxnId, setSelectedTxnId] = useState(() => txns?.[0]?.id ?? '')
+  const [selectedTxnId, setSelectedTxnId] = useState(() => txns?.find(x => x.type !== 'opening' && x.type !== 'reversal')?.id ?? '')
+  const [showEmptyMonths, setShowEmptyMonths] = useState(false)
 
   const [statement, setStatement] = useState<any | null>(null)
   const [statementWa, setStatementWa] = useState('')
@@ -99,7 +100,10 @@ export default function PdfTemplates({
   }, [initialWorkerApiId, workers, selectedWorkerId])
 
   useEffect(() => {
-    if (!selectedTxnId && txns?.[0]?.id) setSelectedTxnId(txns[0].id)
+    const valid = txns?.filter(x => x.type !== 'opening' && x.type !== 'reversal') ?? []
+    if ((!selectedTxnId || !valid.some(x => x.id === selectedTxnId)) && valid[0]?.id) {
+      setSelectedTxnId(valid[0].id)
+    }
   }, [txns, selectedTxnId])
 
   useEffect(() => {
@@ -217,23 +221,29 @@ export default function PdfTemplates({
     } else if (kind === 'monthly' && monthly?.months) {
       downloadCsv(
         `hazribook-monthly-overview.csv`,
-        ['Month', 'Days Recorded', 'Units', 'Earned (INR)', 'Piece Work (INR)', 'Bonus (INR)', 'Advances (INR)', 'Payments (INR)', 'Deductions (INR)', 'Net Dues (INR)'],
+        ['Month', 'Days Recorded', 'Units', 'Wages (INR)', 'Piece Work (INR)', 'Bonus (INR)', 'Opening/Adj (INR)', 'Advances (INR)', 'Payments (INR)', 'Deductions (INR)', 'Net Period (INR)'],
         monthly.months.map((m: any) => [
           m.label, m.days_recorded, m.total_units,
-          paiseToRupees(m.attendance_earned_paise), paiseToRupees(m.piece_earned_paise),
-          paiseToRupees(m.bonus_paise), paiseToRupees(m.advances_paise),
-          paiseToRupees(m.payments_paise), paiseToRupees(m.deductions_paise),
+          paiseToRupees(m.total_wages_paise ?? (m.attendance_earned_paise + m.piece_earned_paise)),
+          paiseToRupees(m.piece_earned_paise),
+          paiseToRupees(m.bonus_paise),
+          paiseToRupees(m.opening_adjustments_paise ?? 0),
+          paiseToRupees(m.advances_paise),
+          paiseToRupees(m.payments_paise),
+          paiseToRupees(m.deductions_paise),
           paiseToRupees(m.net_dues_paise),
         ])
       )
     } else if (kind === 'muster' && muster?.rows) {
       downloadCsv(
         `hazribook-muster-${selectedMonth}.csv`,
-        ['Worker', ...monthDates.map(d => d.slice(8)), 'Present', 'Half', 'Absent', 'Total Units', 'Earned (INR)'],
+        ['Worker', ...monthDates.map(d => d.slice(8)), 'Present', 'Half', 'Absent', 'Total Units', 'Attendance (INR)', 'Piece (INR)', 'Total Earned (INR)'],
         muster.rows.map((r: any) => [
           r.worker_name,
           ...monthDates.map(d => r.days?.[d] ?? ''),
           r.present_days, r.half_days, r.absent_days, r.total_units,
+          paiseToRupees(r.attendance_earned_paise ?? r.total_earned_paise),
+          paiseToRupees(r.piece_earned_paise ?? 0),
           paiseToRupees(r.total_earned_paise),
         ])
       )
@@ -547,52 +557,61 @@ export default function PdfTemplates({
           {/* ================================================================
               2. MONTH-WISE OVERVIEW (12-MONTH COMPARISON + BAR CHART)
               ================================================================ */}
-          {kind === 'monthly' && monthly && (
+          {kind === 'monthly' && monthly && (() => {
+            const allMonths: any[] = monthly.months ?? []
+            const activeMonths = allMonths.filter(
+              m => m.days_recorded > 0 || m.total_wages_paise > 0 || m.bonus_paise > 0 || m.advances_paise > 0 || m.payments_paise > 0 || m.deductions_paise > 0 || (m.opening_adjustments_paise ?? 0) !== 0
+            )
+            const shownMonths = showEmptyMonths || activeMonths.length === 0 ? allMonths : activeMonths
+            const maxVal = Math.max(1, ...shownMonths.map(m => Math.max(m.total_wages_paise ?? m.total_cost_paise, m.total_paid_out_paise)))
+            return (
             <div data-print-report className="space-y-4">
               <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-                <div className={`${card} p-4`}><div className="text-xs font-semibold text-muted">{t(['कुल मज़दूरी (12 माह)', 'Total Wages (12 mo)'])}</div><div className="mt-1 text-2xl font-extrabold tabular-nums text-primary">{money(paiseToRupees(monthly.totals?.total_cost_paise))}</div></div>
-                <div className={`${card} p-4`}><div className="text-xs font-semibold text-muted">{t(['कुल दिया (Adv + Pay)', 'Total Paid Out'])}</div><div className="mt-1 text-2xl font-extrabold tabular-nums text-credit">{money(paiseToRupees(monthly.totals?.total_paid_out_paise))}</div></div>
-                <div className={`${card} p-4`}><div className="text-xs font-semibold text-muted">{t(['कुल पेशगी', 'Total Advances'])}</div><div className="mt-1 text-2xl font-extrabold tabular-nums text-[#805100]">{money(paiseToRupees(monthly.totals?.advances_paise))}</div></div>
+                <div className={`${card} p-4`}><div className="text-xs font-semibold text-muted">{t(['कुल मज़दूरी (बोनस अलग)', 'Total Wages (excl. bonus)'])}</div><div className="mt-1 text-2xl font-extrabold tabular-nums text-primary">{money(paiseToRupees(monthly.totals?.total_wages_paise ?? monthly.totals?.total_cost_paise))}</div></div>
+                <div className={`${card} p-4`}><div className="text-xs font-semibold text-muted">{t(['कुल दिया (Adv + Pay)', 'Total Paid Out'])}</div><div className="mt-1 text-2xl font-extrabold tabular-nums text-primary">{money(paiseToRupees(monthly.totals?.total_paid_out_paise))}</div></div>
+                <div className={`${card} p-4`}><div className="text-xs font-semibold text-muted">{t(['बोनस', 'Bonus'])}</div><div className="mt-1 text-2xl font-extrabold tabular-nums text-credit">{money(paiseToRupees(monthly.totals?.bonus_paise ?? 0))}</div></div>
                 <div className={`${card} p-4`}><div className="text-xs font-semibold text-muted">{t(['कुल हाज़री यूनिट', 'Total Units'])}</div><div className="mt-1 text-2xl font-extrabold tabular-nums text-navy">{monthly.totals?.total_units ?? 0}</div></div>
               </div>
 
-              {/* 12-Month Grouped Bar Chart */}
+              {/* Active Months Grouped Bar Chart */}
               <section className={`${card} p-5`}>
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-lg font-extrabold text-primary">{t(['महीनेवार खर्च बनाम भुगतान', 'Month-Wise Cost vs Paid'])}</h2>
-                  <div className="flex gap-3 text-xs font-bold">
-                    <span className="inline-flex items-center gap-1.5"><span className="size-2.5 rounded-sm bg-navy" />{t(['कमाई', 'Cost'])}</span>
+                  <h2 className="text-lg font-extrabold text-primary">{t(['महीनेवार खर्च बनाम भुगतान', 'Month-Wise Wages vs Paid'])}</h2>
+                  <div className="flex flex-wrap items-center gap-3 text-xs font-bold">
+                    <span className="inline-flex items-center gap-1.5"><span className="size-2.5 rounded-sm bg-navy" />{t(['मज़दूरी', 'Wages'])}</span>
                     <span className="inline-flex items-center gap-1.5"><span className="size-2.5 rounded-sm bg-safety" />{t(['भुगतान', 'Paid'])}</span>
+                    {activeMonths.length < allMonths.length && (
+                      <button type="button" onClick={() => setShowEmptyMonths(v => !v)} className="rounded-full border border-line px-2.5 py-1 text-[11px] font-bold text-primary hover:bg-soft print:hidden">
+                        {showEmptyMonths ? t(['खाली महीने छिपाएँ', 'Hide empty']) : t([`सभी ${allMonths.length} दिखाएँ`, `Show all ${allMonths.length}`])}
+                      </button>
+                    )}
                   </div>
                 </div>
-                {(() => {
-                  const rows: any[] = monthly.months ?? []
-                  const maxVal = Math.max(1, ...rows.map(m => Math.max(m.total_cost_paise, m.total_paid_out_paise)))
-                  return (
-                    <div className="overflow-x-auto pb-1">
-                      <div className="flex h-44 min-w-[540px] items-end gap-2">
-                        {rows.map(m => (
-                          <button
-                            key={m.month}
-                            type="button"
-                            onClick={() => { setSelectedMonth(m.month); setKind('site') }}
-                            className="group flex flex-1 flex-col items-center gap-1.5 rounded-lg p-1 hover:bg-soft"
-                            title={`${m.label}: Cost ${money(paiseToRupees(m.total_cost_paise))}, Paid ${money(paiseToRupees(m.total_paid_out_paise))}`}
-                          >
-                            <div className="flex h-32 w-full items-end justify-center gap-1">
-                              <div className="w-2.5 rounded-t bg-navy transition group-hover:opacity-90" style={{ height: `${Math.max(m.total_cost_paise > 0 ? 6 : 2, (m.total_cost_paise / maxVal) * 100)}%` }} />
-                              <div className="w-2.5 rounded-t bg-safety transition group-hover:opacity-90" style={{ height: `${Math.max(m.total_paid_out_paise > 0 ? 6 : 2, (m.total_paid_out_paise / maxVal) * 100)}%` }} />
-                            </div>
-                            <span className="text-[11px] font-bold text-muted">{m.label.slice(0, 3)}</span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )
-                })()}
+                <div className="overflow-x-auto pb-1">
+                  <div className="flex h-44 items-end gap-3" style={{ minWidth: shownMonths.length > 6 ? '540px' : 'auto' }}>
+                    {shownMonths.map(m => {
+                      const wagesVal = m.total_wages_paise ?? m.total_cost_paise
+                      return (
+                        <button
+                          key={m.month}
+                          type="button"
+                          onClick={() => { setSelectedMonth(m.month); setKind('site') }}
+                          className="group flex flex-1 flex-col items-center gap-1.5 rounded-lg p-1 hover:bg-soft"
+                          title={`${m.label}: Wages ${money(paiseToRupees(wagesVal))}, Paid ${money(paiseToRupees(m.total_paid_out_paise))}`}
+                        >
+                          <div className="flex h-32 w-full items-end justify-center gap-1.5">
+                            <div className="w-4 max-w-6 rounded-t bg-navy transition group-hover:opacity-90" style={{ height: `${Math.max(wagesVal > 0 ? 6 : 2, (wagesVal / maxVal) * 100)}%` }} />
+                            <div className="w-4 max-w-6 rounded-t bg-safety transition group-hover:opacity-90" style={{ height: `${Math.max(m.total_paid_out_paise > 0 ? 6 : 2, (m.total_paid_out_paise / maxVal) * 100)}%` }} />
+                          </div>
+                          <span className="text-[11px] font-bold text-muted">{m.label.slice(0, 3)}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
               </section>
 
-              {/* Month-Wise Breakdown Table */}
+              {/* Month-Wise Breakdown Table (RP-3: Opening/Adj column + Wages excl. bonus!) */}
               <div className={`${card} overflow-x-auto`}>
                 <table className="w-full text-left text-sm tabular-nums">
                   <thead className="bg-soft text-primary">
@@ -600,8 +619,9 @@ export default function PdfTemplates({
                       <th className="p-3">{t(['महीना', 'Month'])}</th>
                       <th className="p-3 text-right">{t(['दिन', 'Days'])}</th>
                       <th className="p-3 text-right">{t(['यूनिट', 'Units'])}</th>
-                      <th className="p-3 text-right">{t(['मज़दूरी', 'Earned'])}</th>
+                      <th className="p-3 text-right">{t(['मज़दूरी', 'Wages'])}</th>
                       <th className="p-3 text-right">{t(['बोनस', 'Bonus'])}</th>
+                      <th className="p-3 text-right">{t(['ओपनिंग / एडज.', 'Opening / Adj'])}</th>
                       <th className="p-3 text-right">{t(['पेशगी', 'Advances'])}</th>
                       <th className="p-3 text-right">{t(['भुगतान', 'Paid'])}</th>
                       <th className="p-3 text-right">{t(['कटौती', 'Ded'])}</th>
@@ -609,7 +629,7 @@ export default function PdfTemplates({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-line">
-                    {[...(monthly.months ?? [])].reverse().map((m: any) => (
+                    {[...shownMonths].reverse().map((m: any) => (
                       <tr
                         key={m.month}
                         onClick={() => { setSelectedMonth(m.month); setKind('site') }}
@@ -618,8 +638,9 @@ export default function PdfTemplates({
                         <td className="p-3 font-bold text-primary underline decoration-dotted">{m.label}</td>
                         <td className="p-3 text-right">{m.days_recorded}</td>
                         <td className="p-3 text-right">{m.total_units}</td>
-                        <td className="p-3 text-right">{money(paiseToRupees(m.attendance_earned_paise + m.piece_earned_paise))}</td>
+                        <td className="p-3 text-right">{money(paiseToRupees(m.total_wages_paise ?? (m.attendance_earned_paise + m.piece_earned_paise)))}</td>
                         <td className="p-3 text-right text-credit">{money(paiseToRupees(m.bonus_paise))}</td>
+                        <td className="p-3 text-right text-primary">{money(paiseToRupees(m.opening_adjustments_paise ?? 0))}</td>
                         <td className="p-3 text-right">{money(paiseToRupees(m.advances_paise))}</td>
                         <td className="p-3 text-right">{money(paiseToRupees(m.payments_paise))}</td>
                         <td className="p-3 text-right">{money(paiseToRupees(m.deductions_paise))}</td>
@@ -631,7 +652,8 @@ export default function PdfTemplates({
               </div>
               <p className="text-xs text-muted print:hidden">{t(['किसी भी महीने पर क्लिक करके उसका पूरा साइट सारांश देखें।', 'Click any month row or bar to open its detailed Site Summary.'])}</p>
             </div>
-          )}
+            )
+          })()}
 
           {/* ================================================================
               3. DETAILED SITE SUMMARY (KPIs + DAILY CHART + WORKER TABLE)
@@ -722,14 +744,26 @@ export default function PdfTemplates({
           )}
 
           {/* ================================================================
-              4. REAL 1–31 MUSTER ROLL (LANDSCAPE PRINT-READY MATRIX)
+              4. REAL 1–31 MUSTER ROLL (RP-2 Piece column + RP-10 clean cols)
               ================================================================ */}
-          {kind === 'muster' && (
+          {kind === 'muster' && (() => {
+            const rows: any[] = muster?.rows ?? []
+            const maxRecordedDay = rows.reduce((mx, r) => {
+              for (const k of Object.keys(r.days ?? {})) {
+                const dn = Number(k.slice(8))
+                if (dn > mx) mx = dn
+              }
+              return mx
+            }, 0)
+            const visibleDates = maxRecordedDay > 0 && selectedMonth === (day ?? sampleDate).slice(0, 7)
+              ? monthDates.slice(0, maxRecordedDay)
+              : monthDates
+            return (
             <article data-print-report className={`${card} overflow-hidden p-4 sm:p-5`}>
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="text-xl font-extrabold text-primary">{muster?.site_name ?? siteName ?? t(['मस्टर रोल', 'Muster Roll'])} — {monthTitle(selectedMonth, en)}</h2>
-                  <p className="text-xs text-muted">{t(['लैंडस्केप (Landscape) प्रिंट के लिए तैयार', 'Designed for A4 Landscape print & Excel CSV'])}</p>
+                  <p className="text-xs text-muted">{t(['प्रिंट और Excel CSV के लिए तैयार (हाज़री + ठेका काम)', 'Ready for print & Excel CSV (Attendance + Piece-work)'])}</p>
                 </div>
                 <div className="flex flex-wrap gap-1.5 text-[10px] font-bold">
                   <span className="rounded bg-[#eaf5e9] px-2 py-0.5 text-[#2e7d32]">1 = Full</span>
@@ -739,7 +773,7 @@ export default function PdfTemplates({
                 </div>
               </div>
 
-              {(muster?.rows ?? []).length === 0 ? (
+              {rows.length === 0 ? (
                 <p className="p-6 text-center text-sm text-muted">{t(['इस महीने अभी कोई हाज़री दर्ज नहीं है।', 'No attendance recorded for this month yet.'])}</p>
               ) : (
                 <div className="overflow-x-auto">
@@ -747,23 +781,24 @@ export default function PdfTemplates({
                     <thead>
                       <tr className="bg-soft text-primary">
                         <th className="sticky left-0 z-10 border-b border-r border-line bg-soft px-3 py-2 text-left font-bold">{t(['मज़दूर', 'Worker'])}</th>
-                        {monthDates.map(d => (
+                        {visibleDates.map(d => (
                           <th key={d} className="border-b border-line px-1.5 py-2 text-center font-bold">{Number(d.slice(8))}</th>
                         ))}
                         <th className="border-b border-l border-line px-2 py-2 text-center font-bold text-[#2e7d32]">P</th>
                         <th className="border-b border-line px-2 py-2 text-center font-bold text-[#805100]">½</th>
                         <th className="border-b border-line px-2 py-2 text-center font-bold text-[#c62828]">A</th>
                         <th className="border-b border-line px-2.5 py-2 text-right font-extrabold">{t(['यूनिट', 'Units'])}</th>
-                        <th className="border-b border-line px-3 py-2 text-right font-extrabold">{t(['कमाई', 'Earned'])}</th>
+                        <th className="border-b border-line px-2.5 py-2 text-right font-extrabold">{t(['काम (ठेका)', 'Piece'])}</th>
+                        <th className="border-b border-line px-3 py-2 text-right font-extrabold">{t(['कुल कमाई', 'Earned'])}</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {(muster.rows ?? []).map((r: any) => (
+                      {rows.map((r: any) => (
                         <tr key={r.worker_id}>
                           <th className="sticky left-0 z-10 border-b border-r border-line bg-surface px-3 py-2 text-left font-bold text-primary whitespace-nowrap">
                             {r.worker_name}
                           </th>
-                          {monthDates.map(d => {
+                          {visibleDates.map(d => {
                             const val = r.days?.[d]
                             return (
                               <td key={d} className={`border-b border-line px-1 py-1.5 text-center font-bold ${cellColorClass(val)}`}>
@@ -775,15 +810,25 @@ export default function PdfTemplates({
                           <td className="border-b border-line px-2 py-1.5 text-center font-bold text-[#805100]">{r.half_days}</td>
                           <td className="border-b border-line px-2 py-1.5 text-center font-bold text-[#c62828]">{r.absent_days}</td>
                           <td className="border-b border-line px-2.5 py-1.5 text-right font-extrabold">{r.total_units}</td>
+                          <td className="border-b border-line px-2.5 py-1.5 text-right text-muted">{money(paiseToRupees(r.piece_earned_paise ?? 0))}</td>
                           <td className="border-b border-line px-3 py-1.5 text-right font-extrabold text-navy">{money(paiseToRupees(r.total_earned_paise))}</td>
                         </tr>
                       ))}
+                      {muster?.totals && (
+                        <tr className="bg-soft font-extrabold text-primary">
+                          <th className="sticky left-0 z-10 border-r border-line bg-soft px-3 py-2 text-left">{t(['कुल योग', 'Total'])}</th>
+                          <td colSpan={visibleDates.length + 4} className="px-3 py-2 text-right text-xs text-muted">{t(['हाज़री:', 'Attendance:'])} {money(paiseToRupees(muster.totals.attendance_earned_paise))}</td>
+                          <td className="px-2.5 py-2 text-right">{money(paiseToRupees(muster.totals.piece_earned_paise))}</td>
+                          <td className="px-3 py-2 text-right text-navy">{money(paiseToRupees(muster.totals.total_earned_paise))}</td>
+                        </tr>
+                      )}
                     </tbody>
                   </table>
                 </div>
               )}
             </article>
-          )}
+            )
+          })()}
 
           {/* ================================================================
               5. OUTSTANDING (BAAKI) + REAL PAYMENT RECEIPT
@@ -840,11 +885,11 @@ export default function PdfTemplates({
 
               {/* Real Printable Payment Receipt */}
               <section className="space-y-3">
-                {txns && txns.length > 0 && (
+                {txns && txns.some(x => x.type !== 'opening' && x.type !== 'reversal') && (
                   <label className="grid gap-1 text-xs font-bold text-primary print:hidden">
-                    {t(['रसीद के लिए लेनदेन चुनें', 'Pick transaction for receipt'])}
+                    {t(['रसीद के लिए लेनदेन चुनें', 'Pick payment for receipt'])}
                     <select value={selectedTxnId} onChange={e => setSelectedTxnId(e.target.value)} className="min-h-11 text-sm">
-                      {txns.map(tx => (
+                      {txns.filter(x => x.type !== 'opening' && x.type !== 'reversal').map(tx => (
                         <option key={tx.id} value={tx.id}>
                           {tx.txn_date} · {tx.worker_name} · {tx.type} · {money(paiseToRupees(tx.amount_paise))}
                         </option>

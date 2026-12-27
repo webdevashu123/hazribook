@@ -201,6 +201,12 @@ router.post(
         if (orig.type === 'reversal') {
           throw AppError.unprocessable('CANNOT_REVERSE_REVERSAL', 'Cannot reverse a reversal entry.');
         }
+        if (orig.type === 'opening') {
+          throw AppError.unprocessable(
+            'CANNOT_REVERSE_OPENING',
+            'Opening balance entries cannot be reversed. Add an adjustment entry instead.'
+          );
+        }
 
         const already = await tx.query(
           `select 1 from transactions where reverses_txn_id = $1 and deleted_at is null`,

@@ -12,6 +12,7 @@ import {
   resolveMonthlyDivisor,
   roundHalfUp,
   rupeesToPaise,
+  summarizeWorkerPeriod,
 } from '../src/calc/engine';
 
 const casesPath = path.resolve(__dirname, '../../shared/calc-test-cases.json');
@@ -116,5 +117,79 @@ describe('Shared Calculation Engine (PRD Section 5)', () => {
     assert.equal(roundHalfUp(49999.5), 50000);
     assert.equal(roundHalfUp(-0.5), -1);
     assert.equal(rupeesToPaise(687.5), 68750);
+  });
+
+  it('GOLDEN B5/RP-1/RP-2/RP-3: summarizeWorkerPeriod reconciles Anil, Deepak, Irfan, Suresh & Month-wise Dec 2026', () => {
+    const anil = summarizeWorkerPeriod({
+      openingPaise: 3388484,
+      attendanceRows: [{ earnedPaise: 1315389 }, { earnedPaise: 138464 }, { earnedPaise: 311541 }],
+      pieceEarningsPaise: [333000],
+      transactions: [
+        { type: 'advance', direction: 'debit', amountPaise: 150000 },
+        { type: 'payment', direction: 'debit', amountPaise: 400000 },
+      ],
+    });
+    assert.equal(anil.attendanceEarnedPaise, 1765394);
+    assert.equal(anil.pieceEarnedPaise, 333000);
+    assert.equal(anil.earnedPaise, 2098394);
+    assert.equal(anil.payablePaise, 3388484 + 2098394 - 150000 - 400000);
+
+    const deepak = summarizeWorkerPeriod({
+      attendanceRows: [{ earnedPaise: 1500000 }],
+      pieceEarningsPaise: [360000],
+      transactions: [],
+    });
+    assert.equal(deepak.earnedPaise, 1860000);
+
+    const irfan = summarizeWorkerPeriod({
+      attendanceRows: [{ earnedPaise: 2240000 }],
+      pieceEarningsPaise: [352000],
+      transactions: [],
+    });
+    assert.equal(irfan.earnedPaise, 2592000);
+
+    const suresh = summarizeWorkerPeriod({
+      attendanceRows: [{ earnedPaise: 1650000 }],
+      pieceEarningsPaise: [800000],
+      transactions: [],
+    });
+    assert.equal(suresh.earnedPaise, 2450000);
+
+    const restAtt = 875000 + 1560000 + 1170000;
+    const totalAtt =
+      anil.attendanceEarnedPaise +
+      deepak.attendanceEarnedPaise +
+      irfan.attendanceEarnedPaise +
+      suresh.attendanceEarnedPaise +
+      restAtt;
+    const totalPiece =
+      anil.pieceEarnedPaise +
+      deepak.pieceEarnedPaise +
+      irfan.pieceEarnedPaise +
+      suresh.pieceEarnedPaise;
+    assert.equal(totalAtt, 10760394);
+    assert.equal(totalPiece, 1845000);
+    assert.equal(totalAtt + totalPiece, 12605394);
+
+    const dec = summarizeWorkerPeriod({
+      openingPaise: 0,
+      attendanceRows: [{ earnedPaise: totalAtt }],
+      pieceEarningsPaise: [totalPiece],
+      transactions: [
+        { type: 'bonus', direction: 'credit', amountPaise: 50000 },
+        { type: 'advance', direction: 'debit', amountPaise: 150000 },
+        { type: 'payment', direction: 'debit', amountPaise: 1900000 },
+        { type: 'deduction', direction: 'debit', amountPaise: 30000 },
+        { type: 'opening', direction: 'credit', amountPaise: 1315000 },
+        { type: 'opening', direction: 'debit', amountPaise: 120000 },
+      ],
+    });
+    assert.equal(dec.earnedPaise, 12605394);
+    assert.equal(dec.adjustmentsPaise, 1195000);
+    assert.equal(dec.periodNetPaise, 11770394);
+    assert.equal(
+      dec.earnedPaise + dec.bonusPaise + dec.adjustmentsPaise - dec.advancesPaise - dec.paidPaise - dec.deductionsPaise,
+      dec.periodNetPaise
+    );
   });
 });

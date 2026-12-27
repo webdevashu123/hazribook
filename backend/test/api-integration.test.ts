@@ -390,4 +390,69 @@ describe('HazriBook API v1 Integration (Real PostgreSQL via PGlite, NO OTP)', ()
     assert.ok(stmt.body.whatsapp_message.includes('Bonus: +₹500'));
     assert.ok(stmt.body.whatsapp_message.includes('Baaki (Dena hai): ₹2,300'));
   });
+
+  it('enforces PA-2 (opening entries cannot be reversed -> 422) and B5 report consistency with piece-work', async () => {
+    // Create a worker with an opening balance (credit ₹1,000)
+    const w = await api(baseUrl, 'POST', '/api/v1/workers', {
+      token: ownerToken,
+      body: {
+        name: 'Opening Test Worker',
+        phone: '9833300009',
+        category: 'skilled',
+        rate_type: 'day',
+        rate_paise: 60000,
+        site_ids: [siteId],
+        opening_balance_paise: 100000,
+      },
+    });
+    assert.equal(w.status, 201);
+    const wId = w.body.worker.id;
+
+    // Fetch opening transaction -> reversing MUST return 422 CANNOT_REVERSE_OPENING
+    const txns = await api(baseUrl, 'GET', `/api/v1/transactions?worker=${wId}`, { token: ownerToken });
+    const openingTxn = txns.body.transactions.find((t: any) => t.type === 'opening');
+    assert.ok(openingTxn, 'Expected opening transaction');
+    const revOpen = await api(baseUrl, 'POST', `/api/v1/transactions/${openingTxn.id}/reverse`, {
+      token: ownerToken,
+      body: { reason: 'Should be blocked' },
+    });
+    assert.equal(revOpen.status, 422);
+    assert.equal(revOpen.body.error.code, 'CANNOT_REVERSE_OPENING');
+
+    // Add 1 day attendance (₹600) + 1 piece-work log (₹2200) on 2026-12-20
+    const wtRes = await api(baseUrl, 'GET', '/api/v1/work-types', { token: ownerToken });
+    const wt = wtRes.body.work_types[0];
+    await api(baseUrl, 'PUT', '/api/v1/attendance/day', {
+      token: ownerToken,
+      body: { site_id: siteId, work_date: '2026-12-20', entries: [{ worker_id: wId, units: 1, ot_hours: 0 }] },
+    });
+    await api(baseUrl, 'POST', '/api/v1/worklogs', {
+      token: ownerToken,
+      body: { worker_id: wId, site_id: siteId, work_type_id: wt.id, work_date: '2026-12-20', quantity: 100, unit: wt.unit, counts_for_pay: true },
+    });
+    const expectedPiece = 100 * wt.default_rate_paise;
+    const expectedEarned = 60000 + expectedPiece;
+
+    // Verify statement, site-summary, muster-roll & settlement preview ALL report identical Earned!
+    const [stmt, siteSum, muster, prev] = await Promise.all([
+      api(baseUrl, 'POST', '/api/v1/reports/worker-statement', { token: ownerToken, body: { worker_id: wId, period_start: '2026-12-01', period_end: '2026-12-31' } }),
+      api(baseUrl, 'POST', '/api/v1/reports/site-summary', { token: ownerToken, body: { site_id: siteId, period_start: '2026-12-01', period_end: '2026-12-31' } }),
+      api(baseUrl, 'POST', '/api/v1/reports/muster-roll', { token: ownerToken, body: { site_id: siteId, period_start: '2026-12-01', period_end: '2026-12-31' } }),
+      api(baseUrl, 'POST', '/api/v1/settlements/preview', { token: ownerToken, body: { site_id: siteId, period_start: '2026-12-01', period_end: '2026-12-31' } }),
+    ]);
+
+    assert.equal(stmt.body.statement.totals.attendanceEarnedPaise, 60000);
+    assert.equal(stmt.body.statement.totals.pieceEarnedPaise, expectedPiece);
+    assert.equal(stmt.body.statement.totals.earnedPaise, expectedEarned);
+
+    const sRow = siteSum.body.summary.workers.find((x: any) => x.worker_id === wId);
+    const mRow = muster.body.muster_roll.rows.find((x: any) => x.worker_id === wId);
+    const pRow = prev.body.lines.find((x: any) => x.worker_id === wId);
+
+    assert.equal(sRow.earned_paise, expectedEarned);
+    assert.equal(mRow.piece_earned_paise, expectedPiece);
+    assert.equal(mRow.total_earned_paise, expectedEarned);
+    assert.equal(pRow.earned_paise, expectedEarned);
+    assert.equal(muster.body.muster_roll.totals.total_earned_paise, siteSum.body.summary.total_cost_paise);
+  });
 });

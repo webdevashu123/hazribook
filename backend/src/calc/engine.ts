@@ -196,6 +196,127 @@ export interface LedgerBreakdown {
   balancePaise: number;
 }
 
+export interface AttendanceSummaryItem {
+  earnedPaise: number;
+  otHours?: number;
+  dayRatePaise?: number;
+  otMultiplier?: number;
+}
+
+export interface WorkerPeriodSummary {
+  openingPaise: number;
+  attendanceEarnedPaise: number;
+  baseAttendancePaise: number;
+  otEarnedPaise: number;
+  pieceEarnedPaise: number;
+  earnedPaise: number;
+  bonusPaise: number;
+  advancesPaise: number;
+  paidPaise: number;
+  deductionsPaise: number;
+  periodOpeningTxnPaise: number;
+  reversalsNetPaise: number;
+  adjustmentsPaise: number;
+  periodNetPaise: number;
+  payablePaise: number;
+}
+
+/**
+ * B5 Single Source of Truth for ALL reports & settlements:
+ * Statement, Site Summary, Muster Roll, Month-Wise Overview, and Settlement Preview
+ * MUST all compute worker-period totals through this function.
+ *
+ * Invariants:
+ *   earnedPaise    === attendanceEarnedPaise + pieceEarnedPaise   (bonus excluded)
+ *   adjustments    === periodOpeningTxnPaise + reversalsNetPaise
+ *   periodNetPaise === earnedPaise + bonusPaise + adjustments - advancesPaise - paidPaise - deductionsPaise
+ *   payablePaise   === openingPaise + periodNetPaise
+ */
+export function summarizeWorkerPeriod(input: {
+  openingPaise?: number;
+  attendanceRows: AttendanceSummaryItem[];
+  pieceEarningsPaise?: number[];
+  transactions: LedgerTransactionItem[];
+}): WorkerPeriodSummary {
+  const priorOpeningPaise = assertPaiseInt(input.openingPaise ?? 0, 'openingPaise');
+
+  let attendanceEarnedPaise = 0;
+  let otEarnedPaise = 0;
+  for (const row of input.attendanceRows) {
+    const rowEarned = assertPaiseInt(row.earnedPaise, 'attendance.earnedPaise');
+    attendanceEarnedPaise += rowEarned;
+    const otHrs = row.otHours ?? 0;
+    if (otHrs > 0 && row.dayRatePaise != null && row.dayRatePaise > 0) {
+      const mult = row.otMultiplier ?? 2;
+      const ot = roundHalfUp(otHrs * (row.dayRatePaise / 8) * mult);
+      otEarnedPaise += Math.min(ot, rowEarned);
+    }
+  }
+  const baseAttendancePaise = attendanceEarnedPaise - otEarnedPaise;
+
+  let pieceEarnedPaise = 0;
+  for (const p of input.pieceEarningsPaise ?? []) {
+    pieceEarnedPaise += assertPaiseInt(p, 'pieceEarnedPaise');
+  }
+  const earnedPaise = attendanceEarnedPaise + pieceEarnedPaise;
+
+  let bonusPaise = 0;
+  let advancesPaise = 0;
+  let paidPaise = 0;
+  let deductionsPaise = 0;
+  let periodOpeningTxnPaise = 0;
+  let reversalsNetPaise = 0;
+
+  for (const txn of input.transactions) {
+    const amt = assertPaiseInt(txn.amountPaise, 'transaction.amountPaise');
+    if (amt <= 0) throw new Error('transaction.amountPaise must be > 0');
+    const signed = txn.direction === 'credit' ? amt : -amt;
+    switch (txn.type) {
+      case 'bonus':
+        bonusPaise += txn.direction === 'credit' ? amt : -amt;
+        break;
+      case 'advance':
+        advancesPaise += txn.direction === 'debit' ? amt : -amt;
+        break;
+      case 'payment':
+        paidPaise += txn.direction === 'debit' ? amt : -amt;
+        break;
+      case 'deduction':
+        deductionsPaise += txn.direction === 'debit' ? amt : -amt;
+        break;
+      case 'opening':
+        periodOpeningTxnPaise += signed;
+        break;
+      case 'reversal':
+        reversalsNetPaise += signed;
+        break;
+    }
+  }
+
+  const adjustmentsPaise = periodOpeningTxnPaise + reversalsNetPaise;
+  const periodNetPaise =
+    earnedPaise + bonusPaise + adjustmentsPaise - advancesPaise - paidPaise - deductionsPaise;
+  const payablePaise = priorOpeningPaise + periodNetPaise;
+
+  return {
+    openingPaise: priorOpeningPaise,
+    attendanceEarnedPaise,
+    baseAttendancePaise,
+    otEarnedPaise,
+    pieceEarnedPaise,
+    earnedPaise,
+    bonusPaise,
+    advancesPaise,
+    paidPaise,
+    deductionsPaise,
+    periodOpeningTxnPaise,
+    reversalsNetPaise,
+    adjustmentsPaise,
+    periodNetPaise,
+    payablePaise,
+  };
+}
+
 /**
  * PRD Section 5 & 11:
  * Balance = Opening + Sum(AttendanceEarned) + Sum(PieceEarned) + Sum(Credits) - Sum(Debits)

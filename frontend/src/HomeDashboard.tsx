@@ -1,5 +1,5 @@
 import { Avatar, Balance, Bilingual, card, copyAt, SyncBadge } from './HazriControls'
-import { business, dateCopy, money, roles, sampleDate, sites } from './hazri-data'
+import { business, dateCopy, money, moneyCompact, roles, sampleDate, sites } from './hazri-data'
 import type { Copy, Worker } from './hazri-data'
 import { HomeIcon } from './MobileHome'
 import { HomeSkeletonLoader } from './Loaders'
@@ -106,15 +106,14 @@ export default function HomeDashboard({
         </svg>
 
         <div className="relative z-10 flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
-          <div className="max-w-xl">
-            <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[#ffba78]">
-              <span>{businessName ?? t(business)}</span>
-              <span>·</span>
-              <span>{siteName ?? t(sites[site] ?? sites[0])}</span>
-              <span>·</span>
+          <div className="min-w-0 max-w-xl">
+            <div className="truncate text-sm font-semibold text-[#ffba78]">
+              {siteName ?? t(sites[site] ?? sites[0])}
+            </div>
+            <div className="mt-0.5 text-xs font-medium text-[#cfe0f5]">
               <time dateTime={day}>{t(dateCopy(day))}</time>
             </div>
-            <h1 className="mt-2 text-[28px] leading-tight font-extrabold sm:text-[36px]">
+            <h1 className="mt-1.5 text-[26px] leading-tight font-extrabold sm:text-[34px]">
               {isToday ? t(['आज की हाज़री', "Today's Hazri"]) : t(['दिन की हाज़री', 'Daily Hazri'])}
             </h1>
             {workers.length === 0 ? (
@@ -156,21 +155,22 @@ export default function HomeDashboard({
         </div>
       </section>
 
-      {/* 2. FOUR CLEAR KPI TILES (2x2 on mobile, 4-col on desktop) */}
-      <section aria-label={t(['आज का सारांश', 'Summary KPIs'])} className="grid grid-cols-2 gap-3 xl:grid-cols-4 xl:gap-4">
+      {/* 2. FOUR CLEAR KPI TILES (HO-3 compact on mobile, HO-5 hide ₹0 advance excess) */}
+      <section aria-label={t(['आज का सारांश', 'Summary KPIs'])} className={`grid grid-cols-2 gap-3 ${totalAdv > 0 ? 'xl:grid-cols-4' : 'sm:grid-cols-3'} xl:gap-4`}>
         {[
-          { label: ['आज हाज़िर', 'Present today'] as Copy, value: `${present} / ${workers.length}`, sub: [`${totalUnits} यूनिट`, `${totalUnits} units`] as Copy, tone: 'text-credit', bg: 'bg-[#eaf5e9]' },
-          { label: ['आज का खर्च', "Today's wages"] as Copy, value: money(wages), sub: [`${pending} बाकी`, `${pending} pending`] as Copy, tone: 'text-primary', bg: 'bg-[#edf2fa]' },
-          { label: ['कुल देना है', 'Total Dena hai'] as Copy, value: money(totalDue), sub: [`${dueWorkers.length} मज़दूर`, `${dueWorkers.length} workers`] as Copy, tone: 'text-due', bg: 'bg-[#ffefed]' },
-          { label: ['ज़्यादा पेशगी', 'Advance excess'] as Copy, value: money(totalAdv), sub: ['लेना है', 'Lena hai'] as Copy, tone: 'text-[#805100]', bg: 'bg-[#fff3d9]' },
+          { label: ['आज हाज़िर', 'Present today'] as Copy, value: `${present} / ${workers.length}`, mobileVal: `${present} / ${workers.length}`, sub: [`${totalUnits} यूनिट`, `${totalUnits} units`] as Copy, tone: 'text-ink', bg: 'bg-soft' },
+          { label: ['आज का खर्च', "Today's wages"] as Copy, value: money(wages), mobileVal: moneyCompact(wages), sub: [`${pending} बाकी`, `${pending} pending`] as Copy, tone: 'text-primary', bg: 'bg-[#edf2fa]' },
+          { label: ['कुल देना है', 'Total Dena hai'] as Copy, value: money(totalDue), mobileVal: moneyCompact(totalDue), sub: [`${dueWorkers.length} मज़दूर`, `${dueWorkers.length} workers`] as Copy, tone: 'text-due', bg: 'bg-[#ffefed]' },
+          ...(totalAdv > 0 ? [{ label: ['ज़्यादा पेशगी', 'Advance excess'] as Copy, value: money(totalAdv), mobileVal: moneyCompact(totalAdv), sub: ['लेना है', 'Lena hai'] as Copy, tone: 'text-credit', bg: 'bg-[#eaf5e9]' }] : []),
         ].map(stat => (
-          <div key={stat.label[1]} className={`${card} flex flex-col gap-1 p-4`}>
-            <div className="flex flex-wrap items-center justify-between gap-1.5">
-              <span className="text-sm font-semibold text-muted">{t(stat.label)}</span>
+          <div key={stat.label[1]} className={`${card} flex min-w-0 flex-col gap-1 p-3.5 sm:p-4`}>
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <span className="truncate text-xs font-semibold text-muted sm:text-sm">{t(stat.label)}</span>
               <span className={`whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-bold ${stat.bg} ${stat.tone}`}>{t(stat.sub)}</span>
             </div>
-            <div className={`mt-1 text-2xl leading-tight font-extrabold tabular-nums sm:text-[28px] ${stat.tone}`}>
-              {stat.value}
+            <div className={`mt-1 truncate text-xl leading-tight font-extrabold tabular-nums sm:text-[26px] ${stat.tone}`}>
+              <span className="sm:hidden">{stat.mobileVal}</span>
+              <span className="hidden sm:inline">{stat.value}</span>
             </div>
           </div>
         ))}

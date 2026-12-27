@@ -481,7 +481,9 @@ export function PaisaSection({
                     <td className={`p-3 text-right font-extrabold ${isCredit ? 'text-credit' : 'text-due'}`}>{isCredit ? '+' : '−'}{money(paiseToRupees(tx.amount_paise))}</td>
                     <td className="p-3 text-muted">{tx.note ?? ''}</td>
                     <td className="p-3 text-right">
-                      {canRecord && tx.type !== 'reversal' && !tx.is_reversed && (
+                      {tx.type === 'opening' ? (
+                        <span className="text-xs text-muted" title={t(['ओपनिंग एंट्री बदली नहीं जा सकती', 'Opening entries cannot be reversed'])}>—</span>
+                      ) : canRecord && tx.type !== 'reversal' && !tx.is_reversed && (
                         reversingId === tx.id ? (
                           <div className="inline-flex items-center gap-1">
                             <input className="h-8 w-28 rounded-lg border border-line bg-paper px-2 text-xs" placeholder="Reason" value={reason} onChange={e => setReason(e.target.value)} />

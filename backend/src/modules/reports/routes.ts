@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { withOrgTransaction } from '../../db/context';
 import { requireAuth, requirePermission } from '../../middleware/auth';
 import { validateBody } from '../../middleware/validate';
-import { buildWhatsAppSummaryMessage, calculateLedgerBalance, formatINRPaise } from '../../calc/engine';
+import { buildWhatsAppSummaryMessage, formatINRPaise, summarizeWorkerPeriod } from '../../calc/engine';
 import { formatMonthLabel, todayIST, toISODateString } from '../../lib/dates';
 import { newId } from '../../lib/crypto';
 import { AppError } from '../../lib/errors';
@@ -181,9 +181,13 @@ router.post(
           [req.auth!.orgId, worker.id, b.period_start, b.period_end]
         );
 
-        const calc = calculateLedgerBalance({
+        const summary = summarizeWorkerPeriod({
           openingPaise,
-          attendanceEarningsPaise: att.rows.map((a) => Number(a.earned_paise)),
+          attendanceRows: att.rows.map((a) => ({
+            earnedPaise: Number(a.earned_paise),
+            otHours: Number(a.ot_hours ?? 0),
+            dayRatePaise: Number(a.day_rate_paise ?? 0),
+          })),
           pieceEarningsPaise: work.rows.filter((w) => w.counts_for_pay).map((w) => Number(w.amount_paise)),
           transactions: txns.rows.map((t) => ({
             type: t.type,
@@ -198,13 +202,13 @@ router.post(
           workerName: worker.name,
           periodLabel,
           totalUnits,
-          openingPaise: calc.openingPaise,
-          earnedPaise: calc.earnedPaise,
-          bonusPaise: calc.bonusPaise,
-          advancesPaise: calc.advancesPaise,
-          paymentsPaise: calc.paymentsPaise,
-          deductionsPaise: calc.deductionsPaise,
-          balancePaise: calc.balancePaise,
+          openingPaise: summary.openingPaise + summary.periodOpeningTxnPaise,
+          earnedPaise: summary.earnedPaise,
+          bonusPaise: summary.bonusPaise,
+          advancesPaise: summary.advancesPaise,
+          paymentsPaise: summary.paidPaise,
+          deductionsPaise: summary.deductionsPaise,
+          balancePaise: summary.payablePaise,
         });
 
         const payload = {
@@ -213,7 +217,22 @@ router.post(
           period_start: b.period_start,
           period_end: b.period_end,
           totals: {
-            ...calc,
+            openingPaise: summary.openingPaise + summary.periodOpeningTxnPaise,
+            priorOpeningPaise: summary.openingPaise,
+            periodOpeningTxnPaise: summary.periodOpeningTxnPaise,
+            attendanceEarnedPaise: summary.attendanceEarnedPaise,
+            baseAttendancePaise: summary.baseAttendancePaise,
+            otEarnedPaise: summary.otEarnedPaise,
+            pieceEarnedPaise: summary.pieceEarnedPaise,
+            earnedPaise: summary.earnedPaise,
+            bonusPaise: summary.bonusPaise,
+            advancesPaise: summary.advancesPaise,
+            paymentsPaise: summary.paidPaise,
+            deductionsPaise: summary.deductionsPaise,
+            reversalsNetPaise: summary.reversalsNetPaise,
+            adjustmentsPaise: summary.adjustmentsPaise,
+            periodNetPaise: summary.periodNetPaise,
+            balancePaise: summary.payablePaise,
             days_worked: att.rows.filter((r) => Number(r.units) > 0).length,
             absent_days: att.rows.filter((r) => Number(r.units) === 0).length,
             total_units: totalUnits,
@@ -352,17 +371,52 @@ router.post(
         const wlMap = new Map(wlRows.rows.map((r) => [r.worker_id, r]));
         const txnMap = new Map(txnRows.rows.map((r) => [r.worker_id, r]));
 
+        const attListRows = await tx.query(
+          `select a.worker_id, a.earned_paise, a.ot_hours, a.day_rate_paise
+           from attendance a
+           where a.org_id = $1 and a.work_date between $2::date and $3::date and a.deleted_at is null ${attSiteFilter}`,
+          attParams
+        );
+        const wlListRows = await tx.query(
+          `select l.worker_id, l.amount_paise
+           from work_logs l
+           where l.org_id = $1 and l.counts_for_pay and l.work_date between $2::date and $3::date and l.deleted_at is null ${wlSiteFilter}`,
+          attParams
+        );
+        const txnListRows = await tx.query(
+          `select t.worker_id, t.type, t.direction, t.amount_paise
+           from transactions t
+           where t.org_id = $1 and t.txn_date between $2::date and $3::date and t.deleted_at is null ${txnSiteFilter}`,
+          attParams
+        );
+
+        const attByW = new Map<string, Array<{ earnedPaise: number; otHours: number; dayRatePaise: number }>>();
+        for (const r of attListRows.rows) {
+          const list = attByW.get(r.worker_id) ?? [];
+          list.push({ earnedPaise: Number(r.earned_paise), otHours: Number(r.ot_hours ?? 0), dayRatePaise: Number(r.day_rate_paise ?? 0) });
+          attByW.set(r.worker_id, list);
+        }
+        const wlByW = new Map<string, number[]>();
+        for (const r of wlListRows.rows) {
+          const list = wlByW.get(r.worker_id) ?? [];
+          list.push(Number(r.amount_paise));
+          wlByW.set(r.worker_id, list);
+        }
+        const txnByW = new Map<string, Array<{ type: any; direction: any; amountPaise: number }>>();
+        for (const r of txnListRows.rows) {
+          const list = txnByW.get(r.worker_id) ?? [];
+          list.push({ type: r.type, direction: r.direction, amountPaise: Number(r.amount_paise) });
+          txnByW.set(r.worker_id, list);
+        }
+
         const workers = wRows.rows.map((w) => {
           const a = attMap.get(w.id);
-          const wl = wlMap.get(w.id);
-          const txr = txnMap.get(w.id);
-          const attEarned = Number(a?.earned_paise ?? 0);
-          const pieceEarned = Number(wl?.piece_earned_paise ?? 0);
-          const bonus = Number(txr?.bonus_paise ?? 0);
-          const advances = Number(txr?.advances_paise ?? 0);
-          const payments = Number(txr?.payments_paise ?? 0);
-          const deductions = Number(txr?.deductions_paise ?? 0);
-          const txnNet = Number(txr?.txn_net_paise ?? 0);
+          const s = summarizeWorkerPeriod({
+            openingPaise: 0,
+            attendanceRows: attByW.get(w.id) ?? [],
+            pieceEarningsPaise: wlByW.get(w.id) ?? [],
+            transactions: txnByW.get(w.id) ?? [],
+          });
           return {
             worker_id: w.id,
             worker_name: w.name,
@@ -373,14 +427,15 @@ router.post(
             half_days: Number(a?.half_days ?? 0),
             ot_hours: Number(a?.ot_hours ?? 0),
             total_units: Number(Number(a?.total_units ?? 0).toFixed(2)),
-            earned_paise: attEarned,
-            attendance_earned_paise: attEarned,
-            piece_earned_paise: pieceEarned,
-            bonus_paise: bonus,
-            advances_paise: advances,
-            payments_paise: payments,
-            deductions_paise: deductions,
-            net_paise: attEarned + pieceEarned + txnNet,
+            earned_paise: s.earnedPaise,
+            attendance_earned_paise: s.attendanceEarnedPaise,
+            piece_earned_paise: s.pieceEarnedPaise,
+            bonus_paise: s.bonusPaise,
+            advances_paise: s.advancesPaise,
+            payments_paise: s.paidPaise,
+            deductions_paise: s.deductionsPaise,
+            opening_adjustments_paise: s.adjustmentsPaise,
+            net_paise: s.periodNetPaise,
             current_balance_paise: Number(w.balance_paise ?? 0),
           };
         });
@@ -388,11 +443,13 @@ router.post(
         const totalUnits = Number(workers.reduce((s, w) => s + w.total_units, 0).toFixed(2));
         const attEarnedTotal = workers.reduce((s, w) => s + w.attendance_earned_paise, 0);
         const pieceEarnedTotal = workers.reduce((s, w) => s + w.piece_earned_paise, 0);
+        const earnedTotal = attEarnedTotal + pieceEarnedTotal;
         const bonusTotal = workers.reduce((s, w) => s + w.bonus_paise, 0);
         const advancesTotal = workers.reduce((s, w) => s + w.advances_paise, 0);
         const paymentsTotal = workers.reduce((s, w) => s + w.payments_paise, 0);
         const deductionsTotal = workers.reduce((s, w) => s + w.deductions_paise, 0);
-        const totalCostPaise = attEarnedTotal + pieceEarnedTotal + bonusTotal;
+        const adjustmentsTotal = workers.reduce((s, w) => s + w.opening_adjustments_paise, 0);
+        const totalCostPaise = earnedTotal;
         const netPayablePaise = workers.reduce((s, w) => s + w.net_paise, 0);
 
         const dailyTotals = dailyRows.rows.map((d) => ({
@@ -429,6 +486,7 @@ router.post(
           payments_paise: paymentsTotal,
           deductions_paise: deductionsTotal,
           total_cost_paise: totalCostPaise,
+          opening_adjustments_paise: adjustmentsTotal,
           net_payable_paise: netPayablePaise,
           daily_totals: dailyTotals,
           workers,
@@ -475,39 +533,46 @@ router.post(
 
         const attRes = await tx.query(
           `select to_char(work_date, 'YYYY-MM') as ym,
-                  count(distinct work_date)::int as days_recorded,
-                  count(*) filter (where units > 0)::int as present_entries,
-                  coalesce(sum(units), 0) as total_units,
-                  coalesce(sum(earned_paise), 0)::bigint as earned_paise
+                  work_date::text as work_date,
+                  earned_paise,
+                  ot_hours,
+                  day_rate_paise,
+                  units
            from attendance
-           where org_id = $1 and work_date between $2::date and $3::date and deleted_at is null ${siteFilterAtt}
-           group by 1`,
+           where org_id = $1 and work_date between $2::date and $3::date and deleted_at is null ${siteFilterAtt}`,
           params
         );
         const wlRes = await tx.query(
-          `select to_char(work_date, 'YYYY-MM') as ym,
-                  coalesce(sum(case when counts_for_pay then amount_paise else 0 end), 0)::bigint as piece_paise
+          `select to_char(work_date, 'YYYY-MM') as ym, amount_paise
            from work_logs
-           where org_id = $1 and work_date between $2::date and $3::date and deleted_at is null ${siteFilterWl}
-           group by 1`,
+           where org_id = $1 and counts_for_pay and work_date between $2::date and $3::date and deleted_at is null ${siteFilterWl}`,
           params
         );
         const txnRes = await tx.query(
-          `select to_char(txn_date, 'YYYY-MM') as ym,
-                  coalesce(sum(case when type = 'bonus' and direction = 'credit' then amount_paise else 0 end), 0)::bigint as bonus_paise,
-                  coalesce(sum(case when type = 'advance' and direction = 'debit' then amount_paise else 0 end), 0)::bigint as advances_paise,
-                  coalesce(sum(case when type = 'payment' and direction = 'debit' then amount_paise else 0 end), 0)::bigint as payments_paise,
-                  coalesce(sum(case when type = 'deduction' and direction = 'debit' then amount_paise else 0 end), 0)::bigint as deductions_paise,
-                  coalesce(sum(case when direction = 'credit' then amount_paise else -amount_paise end), 0)::bigint as txn_net_paise
+          `select to_char(txn_date, 'YYYY-MM') as ym, type, direction, amount_paise
            from transactions
-           where org_id = $1 and txn_date between $2::date and $3::date and deleted_at is null ${siteFilterTxn}
-           group by 1`,
+           where org_id = $1 and txn_date between $2::date and $3::date and deleted_at is null ${siteFilterTxn}`,
           params
         );
 
-        const attMap = new Map(attRes.rows.map((r) => [r.ym, r]));
-        const wlMap = new Map(wlRes.rows.map((r) => [r.ym, r]));
-        const txnMap = new Map(txnRes.rows.map((r) => [r.ym, r]));
+        const attByM = new Map<string, any[]>();
+        for (const r of attRes.rows) {
+          const list = attByM.get(r.ym) ?? [];
+          list.push(r);
+          attByM.set(r.ym, list);
+        }
+        const wlByM = new Map<string, number[]>();
+        for (const r of wlRes.rows) {
+          const list = wlByM.get(r.ym) ?? [];
+          list.push(Number(r.amount_paise));
+          wlByM.set(r.ym, list);
+        }
+        const txnByM = new Map<string, Array<{ type: any; direction: any; amountPaise: number }>>();
+        for (const r of txnRes.rows) {
+          const list = txnByM.get(r.ym) ?? [];
+          list.push({ type: r.type, direction: r.direction, amountPaise: Number(r.amount_paise) });
+          txnByM.set(r.ym, list);
+        }
 
         const months: Array<{
           month: string;
@@ -521,6 +586,8 @@ router.post(
           advances_paise: number;
           payments_paise: number;
           deductions_paise: number;
+          opening_adjustments_paise: number;
+          total_wages_paise: number;
           total_cost_paise: number;
           total_paid_out_paise: number;
           net_dues_paise: number;
@@ -529,31 +596,39 @@ router.post(
         const cur = new Date(startD.getTime());
         for (let i = 0; i < b.months; i++) {
           const ym = cur.toISOString().slice(0, 7);
-          const a = attMap.get(ym);
-          const wl = wlMap.get(ym);
-          const txr = txnMap.get(ym);
-          const attEarned = Number(a?.earned_paise ?? 0);
-          const pieceEarned = Number(wl?.piece_paise ?? 0);
-          const bonus = Number(txr?.bonus_paise ?? 0);
-          const advances = Number(txr?.advances_paise ?? 0);
-          const payments = Number(txr?.payments_paise ?? 0);
-          const deductions = Number(txr?.deductions_paise ?? 0);
-          const txnNet = Number(txr?.txn_net_paise ?? 0);
+          const aRows = attByM.get(ym) ?? [];
+          const wAmounts = wlByM.get(ym) ?? [];
+          const tRows = txnByM.get(ym) ?? [];
+          const s = summarizeWorkerPeriod({
+            openingPaise: 0,
+            attendanceRows: aRows.map((x) => ({
+              earnedPaise: Number(x.earned_paise),
+              otHours: Number(x.ot_hours ?? 0),
+              dayRatePaise: Number(x.day_rate_paise ?? 0),
+            })),
+            pieceEarningsPaise: wAmounts,
+            transactions: tRows,
+          });
+          const distinctDays = new Set(aRows.map((x) => x.work_date)).size;
+          const presentEntries = aRows.filter((x) => Number(x.units) > 0).length;
+          const totalUnits = Number(aRows.reduce((acc, x) => acc + Number(x.units), 0).toFixed(2));
           months.push({
             month: ym,
             label: formatMonthLabel(`${ym}-01`),
-            days_recorded: Number(a?.days_recorded ?? 0),
-            present_entries: Number(a?.present_entries ?? 0),
-            total_units: Number(Number(a?.total_units ?? 0).toFixed(2)),
-            attendance_earned_paise: attEarned,
-            piece_earned_paise: pieceEarned,
-            bonus_paise: bonus,
-            advances_paise: advances,
-            payments_paise: payments,
-            deductions_paise: deductions,
-            total_cost_paise: attEarned + pieceEarned + bonus,
-            total_paid_out_paise: advances + payments,
-            net_dues_paise: attEarned + pieceEarned + txnNet,
+            days_recorded: distinctDays,
+            present_entries: presentEntries,
+            total_units: totalUnits,
+            attendance_earned_paise: s.attendanceEarnedPaise,
+            piece_earned_paise: s.pieceEarnedPaise,
+            bonus_paise: s.bonusPaise,
+            advances_paise: s.advancesPaise,
+            payments_paise: s.paidPaise,
+            deductions_paise: s.deductionsPaise,
+            opening_adjustments_paise: s.adjustmentsPaise,
+            total_wages_paise: s.earnedPaise,
+            total_cost_paise: s.earnedPaise, // RP-3: wages = attendance + piece (bonus kept separate!)
+            total_paid_out_paise: s.advancesPaise + s.paidPaise,
+            net_dues_paise: s.periodNetPaise, // EXACT sum: earned + bonus + opening/adjustments - adv - paid - ded
           });
           cur.setUTCMonth(cur.getUTCMonth() + 1);
         }
@@ -564,10 +639,15 @@ router.post(
           months,
           totals: {
             total_units: Number(months.reduce((s, m) => s + m.total_units, 0).toFixed(2)),
+            total_wages_paise: months.reduce((s, m) => s + m.total_wages_paise, 0),
             total_cost_paise: months.reduce((s, m) => s + m.total_cost_paise, 0),
+            bonus_paise: months.reduce((s, m) => s + m.bonus_paise, 0),
+            opening_adjustments_paise: months.reduce((s, m) => s + m.opening_adjustments_paise, 0),
             total_paid_out_paise: months.reduce((s, m) => s + m.total_paid_out_paise, 0),
             advances_paise: months.reduce((s, m) => s + m.advances_paise, 0),
             payments_paise: months.reduce((s, m) => s + m.payments_paise, 0),
+            deductions_paise: months.reduce((s, m) => s + m.deductions_paise, 0),
+            net_dues_paise: months.reduce((s, m) => s + m.net_dues_paise, 0),
           },
         };
       });
@@ -599,11 +679,20 @@ router.post(
         }
         const rows = await tx.query(
           `select w.id as worker_id, w.name as worker_name, w.category, a.work_date::text as work_date,
-                  a.mark, a.units, a.ot_hours, a.earned_paise
+                  a.mark, a.units, a.ot_hours, a.day_rate_paise, a.earned_paise
            from attendance a
            join workers w on w.id = a.worker_id
            where a.org_id = $1 and a.work_date between $2::date and $3::date and a.deleted_at is null ${siteClause}
            order by w.name asc, a.work_date asc`,
+          params
+        );
+        // RP-2: Include piece-work (counts_for_pay = true) so Muster Roll matches Statement, Site Summary & Settlement!
+        const pieceClause = b.site_id ? `and l.site_id = $4` : '';
+        const pieceRows = await tx.query(
+          `select w.id as worker_id, w.name as worker_name, w.category, l.amount_paise
+           from work_logs l
+           join workers w on w.id = l.worker_id
+           where l.org_id = $1 and l.counts_for_pay and l.work_date between $2::date and $3::date and l.deleted_at is null ${pieceClause}`,
           params
         );
         const byWorker = new Map<string, {
@@ -618,15 +707,19 @@ router.post(
           ot_days: number;
           ot_hours: number;
           total_units: number;
+          attendance_items: Array<{ earnedPaise: number; otHours: number; dayRatePaise: number }>;
+          piece_items: number[];
+          attendance_earned_paise: number;
+          piece_earned_paise: number;
           total_earned_paise: number;
         }>();
-        for (const r of rows.rows) {
-          let entry = byWorker.get(r.worker_id);
+        const ensureEntry = (workerId: string, workerName: string, category: string) => {
+          let entry = byWorker.get(workerId);
           if (!entry) {
             entry = {
-              worker_id: r.worker_id,
-              worker_name: r.worker_name,
-              category: r.category,
+              worker_id: workerId,
+              worker_name: workerName,
+              category,
               days: {},
               marks: {},
               present_days: 0,
@@ -635,10 +728,18 @@ router.post(
               ot_days: 0,
               ot_hours: 0,
               total_units: 0,
+              attendance_items: [],
+              piece_items: [],
+              attendance_earned_paise: 0,
+              piece_earned_paise: 0,
               total_earned_paise: 0,
             };
-            byWorker.set(r.worker_id, entry);
+            byWorker.set(workerId, entry);
           }
+          return entry;
+        };
+        for (const r of rows.rows) {
+          const entry = ensureEntry(r.worker_id, r.worker_name, r.category);
           const u = Number(r.units);
           entry.days[r.work_date] = (entry.days[r.work_date] ?? 0) + u;
           entry.marks[r.work_date] = r.mark;
@@ -650,14 +751,43 @@ router.post(
           }
           entry.ot_hours = Number((entry.ot_hours + Number(r.ot_hours ?? 0)).toFixed(2));
           entry.total_units = Number((entry.total_units + u).toFixed(2));
-          entry.total_earned_paise += Number(r.earned_paise);
+          entry.attendance_items.push({
+            earnedPaise: Number(r.earned_paise),
+            otHours: Number(r.ot_hours ?? 0),
+            dayRatePaise: Number(r.day_rate_paise ?? 0),
+          });
         }
+        for (const p of pieceRows.rows) {
+          const entry = ensureEntry(p.worker_id, p.worker_name, p.category);
+          entry.piece_items.push(Number(p.amount_paise));
+        }
+        const finalRows = Array.from(byWorker.values())
+          .sort((a, b) => a.worker_name.localeCompare(b.worker_name))
+          .map(({ attendance_items, piece_items, ...rest }) => {
+            const s = summarizeWorkerPeriod({
+              openingPaise: 0,
+              attendanceRows: attendance_items,
+              pieceEarningsPaise: piece_items,
+              transactions: [],
+            });
+            return {
+              ...rest,
+              attendance_earned_paise: s.attendanceEarnedPaise,
+              piece_earned_paise: s.pieceEarnedPaise,
+              total_earned_paise: s.earnedPaise,
+            };
+          });
         const payload = {
           business_name: orgRes.rows[0]?.name ?? 'HazriBook',
           site_name: siteName,
           period_start: b.period_start,
           period_end: b.period_end,
-          rows: Array.from(byWorker.values()),
+          totals: {
+            attendance_earned_paise: finalRows.reduce((s, r) => s + r.attendance_earned_paise, 0),
+            piece_earned_paise: finalRows.reduce((s, r) => s + r.piece_earned_paise, 0),
+            total_earned_paise: finalRows.reduce((s, r) => s + r.total_earned_paise, 0),
+          },
+          rows: finalRows,
         };
         const exportId = newId();
         await tx.query(

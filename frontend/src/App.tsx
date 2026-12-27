@@ -744,7 +744,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="mx-auto max-w-[1440px] px-4 pt-4 pb-28 sm:px-8 sm:pt-6 lg:pb-12">
+        <main className="mx-auto max-w-[1200px] px-4 pt-4 pb-28 sm:px-6 sm:pt-6 lg:pb-12">
           {!online && <div className="mb-4"><Offline en={en} /></div>}
 
           {sites.length > 0 && view !== 'more' && (

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { withOrgTransaction, recordAuditLog, recordChangeLog } from '../../db/context';
 import { requireAuth, requirePermission } from '../../middleware/auth';
 import { validateBody } from '../../middleware/validate';
-import { calculateLedgerBalance } from '../../calc/engine';
+import { summarizeWorkerPeriod } from '../../calc/engine';
 import { newId } from '../../lib/crypto';
 import { AppError } from '../../lib/errors';
 
@@ -88,9 +88,9 @@ async function computeSettlementPreview(
       [orgId, w.id, periodStart, periodEnd]
     );
 
-    const calc = calculateLedgerBalance({
+    const summary = summarizeWorkerPeriod({
       openingPaise,
-      attendanceEarningsPaise: curAtt.rows.map((x) => Number(x.earned_paise)),
+      attendanceRows: curAtt.rows.map((x) => ({ earnedPaise: Number(x.earned_paise) })),
       pieceEarningsPaise: curPiece.rows.map((x) => Number(x.amount_paise)),
       transactions: curTxn.rows.map((x) => ({
         type: x.type,
@@ -99,18 +99,23 @@ async function computeSettlementPreview(
       })),
     });
 
-    totalPayablePaise += calc.balancePaise;
+    totalPayablePaise += summary.payablePaise;
     lines.push({
       worker_id: w.id,
       worker_name: w.name,
       category: w.category,
-      opening_paise: calc.openingPaise,
-      earned_paise: calc.earnedPaise,
-      bonus_paise: calc.bonusPaise,
-      advances_paise: calc.advancesPaise,
-      payments_paise: calc.paymentsPaise,
-      deductions_paise: calc.deductionsPaise,
-      payable_paise: calc.balancePaise,
+      opening_paise: summary.openingPaise + summary.periodOpeningTxnPaise,
+      prior_opening_paise: summary.openingPaise,
+      period_opening_txn_paise: summary.periodOpeningTxnPaise,
+      attendance_earned_paise: summary.attendanceEarnedPaise,
+      piece_earned_paise: summary.pieceEarnedPaise,
+      earned_paise: summary.earnedPaise,
+      bonus_paise: summary.bonusPaise,
+      advances_paise: summary.advancesPaise,
+      payments_paise: summary.paidPaise,
+      deductions_paise: summary.deductionsPaise,
+      reversals_net_paise: summary.reversalsNetPaise,
+      payable_paise: summary.payablePaise,
     });
   }
 
