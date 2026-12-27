@@ -577,4 +577,48 @@ describe('HazriBook API v1 Integration (Real PostgreSQL via PGlite, NO OTP)', ()
     });
     assert.equal(editOpen.status, 422);
   });
+
+  it('generates in-memory single-page statement PDF and honest WhatsApp fallback using DB phone', async () => {
+    const pdfRes = await fetch(`${baseUrl}/api/v1/reports/worker-statement/pdf`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${ownerToken}`,
+      },
+      body: JSON.stringify({
+        worker_id: rameshId,
+        period_start: '2026-12-01',
+        period_end: '2026-12-31',
+      }),
+    });
+    assert.equal(pdfRes.status, 200);
+    assert.equal(pdfRes.headers.get('content-type'), 'application/pdf');
+    assert.equal(pdfRes.headers.get('cache-control'), 'no-store');
+    const pdfBytes = Buffer.from(await pdfRes.arrayBuffer());
+    const pdfText = pdfBytes.toString('latin1');
+    assert.ok(pdfText.startsWith('%PDF-1.4'));
+    assert.ok(pdfText.includes('/Count 1'));
+    assert.ok(pdfText.includes('%%EOF'));
+    assert.ok(pdfText.includes('Ramesh Kumar'));
+    assert.ok(pdfText.includes('Earned:'));
+    // Zero bonus/deduction must NOT clutter the PDF summary!
+    assert.ok(!pdfText.includes('Bonus: +Rs.0'));
+    assert.ok(!pdfText.includes('Deduction: -Rs.0'));
+
+    const waRes = await api(baseUrl, 'POST', '/api/v1/reports/worker-statement/send-whatsapp', {
+      token: ownerToken,
+      body: {
+        worker_id: rameshId,
+        period_start: '2026-12-01',
+        period_end: '2026-12-31',
+      },
+    });
+    assert.equal(waRes.status, 200);
+    assert.equal(waRes.body.sent, false);
+    assert.equal(waRes.body.mode, 'fallback');
+    assert.equal(waRes.body.reason, 'WHATSAPP_NOT_CONFIGURED');
+    assert.equal(waRes.body.recipient, '+919811100001');
+    assert.ok(String(waRes.body.whatsapp_url).startsWith('https://wa.me/919811100001?text='));
+    assert.equal(waRes.body.pdf_available, true);
+  });
 });

@@ -2,10 +2,18 @@ import { useEffect, useMemo, useState } from 'react'
 import { Action, card, copyAt } from './HazriControls'
 import { money, sampleDate } from './hazri-data'
 import type { Copy } from './hazri-data'
-import { apiFetch } from './lib/api'
+import { apiFetch, apiFetchBlob } from './lib/api'
 import { monthBoundsOf, paiseToRupees } from './lib/types'
 import type { ApiTxn, MappedWorker } from './lib/types'
-import { ReportPrintLoader } from './Loaders'
+import { ActionSpinner, ReportPrintLoader } from './Loaders'
+
+function WhatsAppIcon({ size = 18 }: { size?: number }) {
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="currentColor" className="shrink-0">
+      <path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2 22l5.25-1.38a9.86 9.86 0 0 0 4.79 1.22h.01c5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01A9.82 9.82 0 0 0 12.04 2Zm5.8 14.07c-.24.68-1.42 1.3-1.95 1.38-.5.08-1.13.11-1.82-.11-.42-.13-.96-.31-1.65-.61-2.91-1.26-4.81-4.19-4.96-4.38-.15-.2-1.19-1.58-1.19-3.02 0-1.43.75-2.14 1.02-2.43.27-.29.58-.36.78-.36h.56c.18 0 .42-.07.66.5.24.58.82 2 .89 2.14.07.15.12.32.02.51-.1.2-.15.32-.29.49-.15.17-.31.38-.44.51-.15.15-.3.31-.13.6.17.29.75 1.24 1.62 2.01 1.11.99 2.05 1.3 2.34 1.44.29.15.46.12.63-.07.17-.2.73-.85.92-1.14.2-.29.39-.24.66-.15.27.1 1.7.8 1.99.95.29.15.48.22.55.34.08.12.08.7-.16 1.38Z" />
+    </svg>
+  )
+}
 
 type ReportTab = 'statement' | 'monthly' | 'site' | 'muster' | 'baaki'
 
@@ -90,6 +98,9 @@ export default function PdfTemplates({
   const [receipt, setReceipt] = useState<any | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [waSending, setWaSending] = useState(false)
+  const [pdfDownloading, setPdfDownloading] = useState(false)
+  const [waNotice, setWaNotice] = useState<{ tone: 'ok' | 'info' | 'err'; text: string; url?: string } | null>(null)
 
   const t = (c: Copy) => copyAt(en, c)
   const bounds = useMemo(() => monthBoundsOf(`${selectedMonth}-01`), [selectedMonth])
@@ -266,6 +277,108 @@ export default function PdfTemplates({
 
   const activeWa = kind === 'statement' ? statementWa : kind === 'site' ? siteWa : ''
 
+  useEffect(() => {
+    setWaNotice(null)
+  }, [kind, selectedWorkerId, selectedMonth])
+
+  const downloadStatementPdf = async () => {
+    if (!selectedWorkerId) return
+    setPdfDownloading(true)
+    setWaNotice(null)
+    try {
+      const { blob, filename } = await apiFetchBlob('/reports/worker-statement/pdf', {
+        body: { worker_id: selectedWorkerId, period_start: bounds.start, period_end: bounds.end },
+      })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = filename ?? `HazriBook-statement-${selectedMonth}.pdf`
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (err: any) {
+      setWaNotice({ tone: 'err', text: err?.message ?? (en ? 'Could not generate PDF.' : 'PDF नहीं बन पाया।') })
+    } finally {
+      setPdfDownloading(false)
+    }
+  }
+
+  const sendStatementWhatsApp = async () => {
+    if (!selectedWorkerId) return
+    setWaSending(true)
+    setWaNotice(null)
+    try {
+      const body = { worker_id: selectedWorkerId, period_start: bounds.start, period_end: bounds.end }
+      const res = await apiFetch<{
+        sent: boolean
+        mode: 'cloud_api' | 'fallback'
+        reason?: string
+        error_detail?: string
+        recipient?: string
+        filename?: string
+        caption?: string
+        whatsapp_url?: string
+      }>('/reports/worker-statement/send-whatsapp', { method: 'POST', body })
+
+      if (res.sent && res.mode === 'cloud_api') {
+        setWaNotice({
+          tone: 'ok',
+          text: en
+            ? `Single-page PDF sent directly on WhatsApp to ${res.recipient} (not saved on device).`
+            : `एक-पेज PDF सीधे WhatsApp पर ${res.recipient} को भेज दिया गया (डिवाइस में सेव नहीं हुआ)।`,
+        })
+        return
+      }
+
+      // Honest fallback: try zero-download Web Share API with in-memory PDF File first (ideal on mobile!)
+      const fallbackUrl = res.whatsapp_url
+      const filename = res.filename ?? `HazriBook-statement-${selectedMonth}.pdf`
+      const nav = navigator as Navigator & {
+        canShare?: (data: ShareData) => boolean
+      }
+      if (typeof nav.share === 'function' && typeof File === 'function') {
+        try {
+          const { blob } = await apiFetchBlob('/reports/worker-statement/pdf', { body })
+          const pdfFile = new File([blob], filename, { type: 'application/pdf' })
+          if (!nav.canShare || nav.canShare({ files: [pdfFile] })) {
+            await nav.share({
+              files: [pdfFile],
+              title: filename,
+              text: res.caption ?? '',
+            })
+            setWaNotice({
+              tone: 'ok',
+              text: en
+                ? `Opened Share Sheet with 1-page PDF for ${res.recipient} (no download saved).`
+                : `${res.recipient} के लिए 1-पेज PDF बिना डाउनलोड किए शेयर शीट में खुल गया।`,
+            })
+            return
+          }
+        } catch (shareErr: any) {
+          if (shareErr?.name === 'AbortError') return
+        }
+      }
+
+      // Desktop fallback: open WhatsApp chat directly to the worker's saved DB phone number
+      if (fallbackUrl) {
+        window.open(fallbackUrl, '_blank', 'noopener,noreferrer')
+      }
+      setWaNotice({
+        tone: 'info',
+        url: fallbackUrl,
+        text: en
+          ? `Opened WhatsApp chat for ${res.recipient}. For automatic direct PDF delivery without clicking, add Meta WhatsApp API keys (WHATSAPP_ACCESS_TOKEN & WHATSAPP_PHONE_NUMBER_ID) on Vercel. You can also use Download PDF or share a screenshot.`
+          : `${res.recipient} की WhatsApp चैट खुल गई है। बिना क्लिक किए सीधा PDF भेजने के लिए Vercel में WhatsApp Cloud API keys जोड़ें। अभी आप Download PDF या स्क्रीनशॉट भेज सकते हैं।`,
+      })
+    } catch (err: any) {
+      setWaNotice({
+        tone: 'err',
+        text: err?.message ?? (en ? 'Could not send on WhatsApp.' : 'WhatsApp पर भेजने में दिक्कत आई।'),
+      })
+    } finally {
+      setWaSending(false)
+    }
+  }
+
   return (
     <div className="space-y-4">
       {/* Control Toolbar (Hidden on Print) */}
@@ -351,15 +464,37 @@ export default function PdfTemplates({
           )}
 
           <div className="ml-auto flex flex-wrap items-center gap-2">
-            {activeWa && (
+            {kind === 'statement' && statement ? (
+              <button
+                type="button"
+                disabled={waSending}
+                onClick={() => void sendStatementWhatsApp()}
+                className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#25D366] px-4 text-sm font-extrabold text-[#0b2e16] shadow-sm transition hover:bg-[#1ebe5b] disabled:opacity-60"
+              >
+                {waSending ? <ActionSpinner /> : <WhatsAppIcon size={18} />}
+                <span>{waSending ? t(['भेजा जा रहा है…', 'Sending…']) : t(['WhatsApp पर भेजें', 'Send on WhatsApp'])}</span>
+              </button>
+            ) : activeWa && (
               <a
                 href={`https://wa.me/?text=${encodeURIComponent(activeWa)}`}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex min-h-11 items-center rounded-xl bg-[#1b7e3e] px-3.5 text-sm font-bold text-white hover:bg-[#146330]"
+                className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#25D366] px-3.5 text-sm font-extrabold text-[#0b2e16] hover:bg-[#1ebe5b]"
               >
-                WhatsApp
+                <WhatsAppIcon size={17} />
+                <span>WhatsApp</span>
               </a>
+            )}
+            {kind === 'statement' && statement && (
+              <button
+                type="button"
+                disabled={pdfDownloading}
+                onClick={() => void downloadStatementPdf()}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-line bg-surface px-3.5 text-sm font-bold text-primary hover:bg-soft disabled:opacity-60"
+              >
+                {pdfDownloading && <ActionSpinner />}
+                <span>{t(['डाउनलोड PDF', 'Download PDF'])}</span>
+              </button>
             )}
             <button
               type="button"
@@ -369,11 +504,37 @@ export default function PdfTemplates({
               CSV / Excel
             </button>
             <Action kind="secondary" onClick={() => window.print()}>
-              {t(['प्रिंट / PDF', 'Print / PDF'])}
+              {t(['प्रिंट', 'Print'])}
             </Action>
           </div>
         </div>
       </div>
+
+      {waNotice && (
+        <div
+          role="status"
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-3 text-xs font-semibold print:hidden sm:text-sm ${
+            waNotice.tone === 'ok'
+              ? 'border-[#25D366]/40 bg-[#eaf8ef] text-[#14532d]'
+              : waNotice.tone === 'err'
+                ? 'border-due/30 bg-[#ffefed] text-due'
+                : 'border-navy/20 bg-soft text-primary'
+          }`}
+        >
+          <span>{waNotice.text}</span>
+          {waNotice.url && (
+            <a
+              href={waNotice.url}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[#25D366] px-3 py-1.5 text-xs font-extrabold text-[#0b2e16]"
+            >
+              <WhatsAppIcon size={14} />
+              {t(['चैट खोलें', 'Open Chat'])}
+            </a>
+          )}
+        </div>
+      )}
 
       {error && (
         <div role="alert" className="rounded-xl border border-due/30 bg-[#ffefed] p-4 text-sm font-semibold text-due">

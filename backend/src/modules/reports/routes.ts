@@ -1,9 +1,10 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { withOrgTransaction } from '../../db/context';
+import { withOrgTransaction, recordAuditLog } from '../../db/context';
 import { requireAuth, requirePermission } from '../../middleware/auth';
 import { validateBody } from '../../middleware/validate';
 import { buildWhatsAppSummaryMessage, formatINRPaise, summarizeWorkerPeriod } from '../../calc/engine';
+import { buildCleanWhatsAppCaption, buildWorkerStatementPdf, buildWorkerStatementPdfFilename } from '../../lib/statementPdf';
 import { formatMonthLabel, todayIST, toISODateString } from '../../lib/dates';
 import { newId } from '../../lib/crypto';
 import { AppError } from '../../lib/errors';
@@ -37,6 +38,157 @@ const musterSchema = z.object({
 const receiptSchema = z.object({
   transaction_id: z.string().uuid(),
 });
+
+async function fetchWorkerStatementData(
+  orgId: string,
+  b: z.infer<typeof workerStmtSchema>,
+  siteName?: string | null
+) {
+  return withOrgTransaction(orgId, async (tx) => {
+    const orgRes = await tx.query<{ name: string }>(`select name from organizations where id = $1`, [orgId]);
+    const wRes = await tx.query(
+      `select w.id, w.name, w.phone_e164, w.category,
+              (select rh.amount_paise from rate_history rh
+               where rh.worker_id = w.id and rh.deleted_at is null
+               order by rh.effective_from desc, rh.created_at desc limit 1)::bigint as current_rate_paise,
+              (select rh.rate_type from rate_history rh
+               where rh.worker_id = w.id and rh.deleted_at is null
+               order by rh.effective_from desc, rh.created_at desc limit 1) as current_rate_type,
+              (select s.name from worker_sites ws join sites s on s.id = ws.site_id
+               where ws.worker_id = w.id and ws.deleted_at is null and s.deleted_at is null
+               order by ws.created_at asc limit 1) as primary_site_name
+       from workers w where w.id = $1 and w.org_id = $2`,
+      [b.worker_id, orgId]
+    );
+    if (!wRes.rows[0]) throw AppError.notFound('WORKER_NOT_FOUND', 'Worker not found');
+    const worker = {
+      id: wRes.rows[0].id as string,
+      name: wRes.rows[0].name as string,
+      phone_e164: (wRes.rows[0].phone_e164 ?? null) as string | null,
+      category: (wRes.rows[0].category ?? null) as string | null,
+      current_rate_paise: wRes.rows[0].current_rate_paise != null ? Number(wRes.rows[0].current_rate_paise) : null,
+      current_rate_type: (wRes.rows[0].current_rate_type ?? null) as string | null,
+    };
+    const resolvedSiteName = siteName ?? (wRes.rows[0].primary_site_name as string | null) ?? null;
+
+    const prevAtt = await tx.query<{ s: string }>(
+      `select coalesce(sum(earned_paise), 0)::bigint as s from attendance
+       where org_id = $1 and worker_id = $2 and work_date < $3::date and deleted_at is null`,
+      [orgId, worker.id, b.period_start]
+    );
+    const prevPiece = await tx.query<{ s: string }>(
+      `select coalesce(sum(amount_paise), 0)::bigint as s from work_logs
+       where org_id = $1 and worker_id = $2 and counts_for_pay and work_date < $3::date and deleted_at is null`,
+      [orgId, worker.id, b.period_start]
+    );
+    const prevTxn = await tx.query<{ s: string }>(
+      `select coalesce(sum(case when direction = 'credit' then amount_paise else -amount_paise end), 0)::bigint as s
+       from transactions where org_id = $1 and worker_id = $2 and txn_date < $3::date and deleted_at is null`,
+      [orgId, worker.id, b.period_start]
+    );
+    const openingPaise =
+      Number(prevAtt.rows[0].s) + Number(prevPiece.rows[0].s) + Number(prevTxn.rows[0].s);
+
+    const att = await tx.query(
+      `select work_date::text as work_date, mark, units, ot_hours, day_rate_paise, earned_paise, note
+       from attendance
+       where org_id = $1 and worker_id = $2 and work_date between $3::date and $4::date and deleted_at is null
+       order by work_date asc`,
+      [orgId, worker.id, b.period_start, b.period_end]
+    );
+    const work = await tx.query(
+      `select l.work_date::text as work_date, wt.name as work_type, l.quantity, l.unit, l.amount_paise, l.counts_for_pay
+       from work_logs l join work_types wt on wt.id = l.work_type_id
+       where l.org_id = $1 and l.worker_id = $2 and l.work_date between $3::date and $4::date and l.deleted_at is null
+       order by l.work_date asc`,
+      [orgId, worker.id, b.period_start, b.period_end]
+    );
+    const txns = await tx.query(
+      `select id, txn_date::text as txn_date, type, direction, amount_paise, mode, note
+       from transactions
+       where org_id = $1 and worker_id = $2 and txn_date between $3::date and $4::date and deleted_at is null
+       order by txn_date asc, created_at asc`,
+      [orgId, worker.id, b.period_start, b.period_end]
+    );
+
+    const summary = summarizeWorkerPeriod({
+      openingPaise,
+      attendanceRows: att.rows.map((a) => ({
+        earnedPaise: Number(a.earned_paise),
+        otHours: Number(a.ot_hours ?? 0),
+        dayRatePaise: Number(a.day_rate_paise ?? 0),
+      })),
+      pieceEarningsPaise: work.rows.filter((w) => w.counts_for_pay).map((w) => Number(w.amount_paise)),
+      transactions: txns.rows.map((t) => ({
+        type: t.type,
+        direction: t.direction,
+        amountPaise: Number(t.amount_paise),
+      })),
+    });
+
+    const totalUnits = Number(att.rows.reduce((acc, r) => acc + Number(r.units), 0).toFixed(2));
+    const periodLabel = formatMonthLabel(b.period_start);
+    const whatsappMessage = buildWhatsAppSummaryMessage({
+      workerName: worker.name,
+      periodLabel,
+      totalUnits,
+      openingPaise: summary.openingPaise + summary.periodOpeningTxnPaise,
+      earnedPaise: summary.earnedPaise,
+      bonusPaise: summary.bonusPaise,
+      advancesPaise: summary.advancesPaise,
+      paymentsPaise: summary.paidPaise,
+      deductionsPaise: summary.deductionsPaise,
+      balancePaise: summary.payablePaise,
+    });
+
+    const payload = {
+      business_name: orgRes.rows[0]?.name ?? 'HazriBook',
+      site_name: resolvedSiteName,
+      worker,
+      period_start: b.period_start,
+      period_end: b.period_end,
+      totals: {
+        openingPaise: summary.openingPaise + summary.periodOpeningTxnPaise,
+        priorOpeningPaise: summary.openingPaise,
+        periodOpeningTxnPaise: summary.periodOpeningTxnPaise,
+        attendanceEarnedPaise: summary.attendanceEarnedPaise,
+        baseAttendancePaise: summary.baseAttendancePaise,
+        otEarnedPaise: summary.otEarnedPaise,
+        pieceEarnedPaise: summary.pieceEarnedPaise,
+        earnedPaise: summary.earnedPaise,
+        bonusPaise: summary.bonusPaise,
+        advancesPaise: summary.advancesPaise,
+        paymentsPaise: summary.paidPaise,
+        deductionsPaise: summary.deductionsPaise,
+        reversalsNetPaise: summary.reversalsNetPaise,
+        adjustmentsPaise: summary.adjustmentsPaise,
+        periodNetPaise: summary.periodNetPaise,
+        balancePaise: summary.payablePaise,
+        days_worked: att.rows.filter((r) => Number(r.units) > 0).length,
+        absent_days: att.rows.filter((r) => Number(r.units) === 0).length,
+        total_units: totalUnits,
+      },
+      attendance: att.rows.map((r) => ({
+        ...r,
+        units: Number(r.units),
+        ot_hours: Number(r.ot_hours),
+        day_rate_paise: Number(r.day_rate_paise),
+        earned_paise: Number(r.earned_paise),
+      })),
+      work_done: work.rows.map((r) => ({
+        ...r,
+        quantity: Number(r.quantity),
+        amount_paise: Number(r.amount_paise),
+      })),
+      transactions: txns.rows.map((r) => ({
+        ...r,
+        amount_paise: Number(r.amount_paise),
+      })),
+    };
+
+    return { payload, whatsappMessage };
+  });
+}
 
 /** GET /api/v1/sites/:id/overview?date=YYYY-MM-DD (B2: single-call Home overview) */
 router.get('/sites/:id/overview', async (req, res, next) => {
@@ -364,6 +516,181 @@ router.post(
         return { export_id: exportId, status: 'ready', whatsapp_message: whatsappMessage, statement: payload };
       });
       res.status(201).json(data);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * POST /api/v1/reports/worker-statement/pdf
+ * Renders a crisp single-page A4 PDF purely in memory (NO disk save, NO DB blob storage).
+ */
+router.post(
+  '/reports/worker-statement/pdf',
+  requirePermission('canGenerateReports'),
+  validateBody(workerStmtSchema),
+  async (req, res, next) => {
+    try {
+      const b = req.body as z.infer<typeof workerStmtSchema>;
+      const { payload } = await fetchWorkerStatementData(req.auth!.orgId, b);
+      const pdfBuffer = buildWorkerStatementPdf(payload);
+      const filename = buildWorkerStatementPdfFilename(payload.worker.name, b.period_start);
+
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Length', String(pdfBuffer.length));
+      res.status(200).send(pdfBuffer);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * POST /api/v1/reports/worker-statement/send-whatsapp
+ * Sends the single-page A4 PDF directly to the worker's DB-saved phone_e164 via
+ * Meta WhatsApp Business Cloud API when WHATSAPP_ACCESS_TOKEN & WHATSAPP_PHONE_NUMBER_ID are set.
+ * Zero PDF storage in DB or disk — rendered in memory, transmitted, and discarded.
+ * Returns an honest structured fallback when WhatsApp Cloud API credentials are not configured.
+ */
+router.post(
+  '/reports/worker-statement/send-whatsapp',
+  requirePermission('canGenerateReports'),
+  validateBody(workerStmtSchema),
+  async (req, res, next) => {
+    try {
+      const b = req.body as z.infer<typeof workerStmtSchema>;
+      const { payload } = await fetchWorkerStatementData(req.auth!.orgId, b);
+      const phone = payload.worker.phone_e164?.trim() ?? '';
+      const digits = phone.replace(/\D/g, '');
+      if (!digits || digits.length < 10) {
+        throw AppError.unprocessable(
+          'NO_WORKER_PHONE',
+          'Worker does not have a valid saved mobile number.'
+        );
+      }
+
+      const filename = buildWorkerStatementPdfFilename(payload.worker.name, b.period_start);
+      const caption = buildCleanWhatsAppCaption(payload);
+      const waToken = process.env.WHATSAPP_ACCESS_TOKEN?.trim();
+      const waPhoneId = process.env.WHATSAPP_PHONE_NUMBER_ID?.trim();
+      const waVersion = process.env.WHATSAPP_GRAPH_VERSION?.trim() || 'v21.0';
+
+      if (!waToken || !waPhoneId) {
+        res.status(200).json({
+          sent: false,
+          mode: 'fallback',
+          reason: 'WHATSAPP_NOT_CONFIGURED',
+          recipient: phone,
+          recipient_digits: digits,
+          filename,
+          caption,
+          whatsapp_url: `https://wa.me/${digits}?text=${encodeURIComponent(caption)}`,
+          pdf_available: true,
+        });
+        return;
+      }
+
+      const pdfBuffer = buildWorkerStatementPdf(payload);
+
+      // 1) Upload PDF buffer directly from memory to Meta WhatsApp Media API
+      const form = new FormData();
+      form.append('messaging_product', 'whatsapp');
+      form.append('type', 'application/pdf');
+      const pdfBytes = new Uint8Array(pdfBuffer);
+      form.append('file', new Blob([pdfBytes], { type: 'application/pdf' }), filename);
+
+      const uploadRes = await fetch(`https://graph.facebook.com/${waVersion}/${waPhoneId}/media`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${waToken}` },
+        body: form,
+      });
+      const uploadJson = (await uploadRes.json().catch(() => ({}))) as { id?: string; error?: { message?: string } };
+      if (!uploadRes.ok || !uploadJson.id) {
+        res.status(200).json({
+          sent: false,
+          mode: 'fallback',
+          reason: 'WHATSAPP_UPLOAD_FAILED',
+          error_detail: uploadJson.error?.message ?? `Media upload failed (${uploadRes.status})`,
+          recipient: phone,
+          recipient_digits: digits,
+          filename,
+          caption,
+          whatsapp_url: `https://wa.me/${digits}?text=${encodeURIComponent(caption)}`,
+          pdf_available: true,
+        });
+        return;
+      }
+
+      // 2) Send PDF document message straight to worker's saved WhatsApp number
+      const sendRes = await fetch(`https://graph.facebook.com/${waVersion}/${waPhoneId}/messages`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${waToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          to: digits,
+          type: 'document',
+          document: {
+            id: uploadJson.id,
+            filename,
+            caption,
+          },
+        }),
+      });
+      const sendJson = (await sendRes.json().catch(() => ({}))) as {
+        messages?: Array<{ id?: string }>;
+        error?: { message?: string };
+      };
+      if (!sendRes.ok) {
+        res.status(200).json({
+          sent: false,
+          mode: 'fallback',
+          reason: 'WHATSAPP_SEND_FAILED',
+          error_detail: sendJson.error?.message ?? `Send failed (${sendRes.status})`,
+          recipient: phone,
+          recipient_digits: digits,
+          filename,
+          caption,
+          whatsapp_url: `https://wa.me/${digits}?text=${encodeURIComponent(caption)}`,
+          pdf_available: true,
+        });
+        return;
+      }
+
+      const messageId = sendJson.messages?.[0]?.id ?? null;
+
+      // 3) Save ONLY lightweight audit record (NEVER the PDF bytes!)
+      await withOrgTransaction(req.auth!.orgId, async (tx) => {
+        await recordAuditLog(tx, {
+          orgId: req.auth!.orgId,
+          actorUserId: req.auth!.userId,
+          entity: 'worker_statement',
+          entityId: payload.worker.id,
+          action: 'create',
+          reason: `Sent single-page PDF statement on WhatsApp to ${phone}`,
+          newValue: {
+            channel: 'whatsapp_cloud_api',
+            recipient: phone,
+            period_start: b.period_start,
+            period_end: b.period_end,
+            filename,
+            message_id: messageId,
+          },
+        });
+      });
+
+      res.status(200).json({
+        sent: true,
+        mode: 'cloud_api',
+        recipient: phone,
+        filename,
+        message_id: messageId,
+      });
     } catch (err) {
       next(err);
     }

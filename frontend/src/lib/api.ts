@@ -164,6 +164,55 @@ export async function apiFetch<T = any>(
   }
 }
 
+export async function apiFetchBlob(
+  path: string,
+  options: { method?: string; body?: unknown } = {},
+): Promise<{ blob: Blob; filename: string | null }> {
+  const method = options.method ?? 'POST'
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  const token = getAccessToken()
+  if (token) headers.Authorization = `Bearer ${token}`
+
+  trackApi(1)
+  try {
+    let res = await fetch(`${BASE_URL}/api/v1${path}`, {
+      method,
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    })
+
+    if (res.status === 401 && getRefreshToken()) {
+      const ok = await tryRefreshToken()
+      if (ok) {
+        headers.Authorization = `Bearer ${getAccessToken()}`
+        res = await fetch(`${BASE_URL}/api/v1${path}`, {
+          method,
+          headers,
+          body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+        })
+      }
+    }
+
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}))
+      const err = data?.error as ApiErrorShape | undefined
+      throw new ApiClientError(
+        res.status,
+        err?.code ?? 'HTTP_ERROR',
+        err?.message ?? `Request failed (${res.status})`,
+        err?.details ?? {},
+      )
+    }
+
+    const disp = res.headers.get('Content-Disposition') ?? ''
+    const match = disp.match(/filename="([^"]+)"/i)
+    const blob = await res.blob()
+    return { blob, filename: match?.[1] ?? null }
+  } finally {
+    trackApi(-1)
+  }
+}
+
 export async function checkBackendHealth(): Promise<boolean> {
   try {
     const res = await fetch(`${BASE_URL}/health`, { method: 'GET' })
