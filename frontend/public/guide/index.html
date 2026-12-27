@@ -1,0 +1,893 @@
+<!doctype html>
+<html lang="hi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#1f3a5f" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <title>HazriBook — पूरा हिंदी गाइड (अध्याय 1–5)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Devanagari:wght@400;600;700;800&family=Noto+Sans:wght@400;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --navy: #1f3a5f;
+      --navy-dark: #152945;
+      --orange: #f28c28;
+      --paper: #f7f5f2;
+      --surface: #ffffff;
+      --ink: #1a1a1a;
+      --muted: #5b6470;
+      --line: #e4e0d8;
+      --soft: #edf2f7;
+      --green: #2e7d32;
+      --red: #c62828;
+      --amber: #b45309;
+      --teal: #00695f;
+    }
+
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      max-width: 100%;
+      overflow-x: clip;
+      font-family: 'Noto Sans Devanagari', 'Noto Sans', sans-serif;
+      background: var(--paper);
+      color: var(--ink);
+      -webkit-text-size-adjust: 100%;
+      text-size-adjust: 100%;
+      touch-action: manipulation;
+    }
+
+    /* Animated Blueprint Header */
+    .hero {
+      position: relative;
+      overflow: hidden;
+      background: linear-gradient(135deg, var(--navy) 0%, #274b7c 100%);
+      color: #fff;
+      padding: 18px 16px 20px;
+      box-shadow: 0 6px 24px rgba(21, 41, 69, 0.22);
+    }
+    .hero::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background-image:
+        linear-gradient(rgba(255,255,255,.06) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255,255,255,.06) 1px, transparent 1px);
+      background-size: 24px 24px;
+      pointer-events: none;
+    }
+    .hero-inner {
+      position: relative;
+      z-index: 1;
+      max-width: 1040px;
+      margin: 0 auto;
+    }
+    .hero-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand-icon {
+      width: 40px;
+      height: 40px;
+      border-radius: 12px;
+      background: var(--orange);
+      color: #1e1206;
+      display: grid;
+      place-items: center;
+      font-weight: 900;
+      font-size: 20px;
+      box-shadow: 0 4px 14px rgba(242, 140, 40, 0.45);
+      animation: hbFloat 3.4s ease-in-out infinite;
+    }
+    .brand-name { font-size: 19px; font-weight: 800; line-height: 1.1; }
+    .brand-sub { font-size: 11px; opacity: 0.85; margin-top: 2px; }
+    .back-app {
+      text-decoration: none;
+      background: rgba(255,255,255,0.14);
+      border: 1px solid rgba(255,255,255,0.28);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 700;
+      padding: 8px 12px;
+      border-radius: 12px;
+      white-space: nowrap;
+      transition: transform .15s, background .15s;
+    }
+    .back-app:active { transform: scale(0.96); }
+    .hero-title {
+      margin: 14px 0 4px;
+      font-size: clamp(20px, 5vw, 30px);
+      font-weight: 800;
+      line-height: 1.25;
+    }
+    .hero-desc {
+      margin: 0;
+      font-size: 13px;
+      color: #dce9fa;
+      line-height: 1.5;
+    }
+    .progress-wrap {
+      margin-top: 14px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .progress-track {
+      flex: 1;
+      height: 8px;
+      background: rgba(255,255,255,0.2);
+      border-radius: 99px;
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 6.6%;
+      background: linear-gradient(90deg, #ffba6b, var(--orange));
+      border-radius: 99px;
+      transition: width .45s cubic-bezier(.22,1,.36,1);
+    }
+    .progress-label { font-size: 12px; font-weight: 800; white-space: nowrap; color: #ffdda8; }
+
+    /* Sticky Chapter Bar */
+    .chapter-bar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(255,255,255,0.94);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--line);
+      padding: 8px 12px;
+    }
+    .chapter-scroll {
+      max-width: 1040px;
+      margin: 0 auto;
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .chapter-scroll::-webkit-scrollbar { display: none; }
+    .ch-btn {
+      flex: 0 0 auto;
+      border: 1.5px solid var(--line);
+      background: var(--surface);
+      color: var(--navy);
+      padding: 8px 12px;
+      border-radius: 12px;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 800;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all .2s ease;
+    }
+    .ch-btn.active {
+      background: var(--navy);
+      border-color: var(--navy);
+      color: #fff;
+      box-shadow: 0 3px 10px rgba(31,58,95,0.25);
+    }
+    .ch-btn .ch-num {
+      display: inline-block;
+      margin-right: 4px;
+      color: var(--orange);
+    }
+    .ch-btn.active .ch-num { color: #ffbe75; }
+
+    /* Main Container */
+    .container {
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 14px 12px 104px;
+    }
+
+    /* Sub-page Pills */
+    .subpages {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      padding-bottom: 4px;
+      margin-bottom: 12px;
+      scrollbar-width: none;
+    }
+    .subpages::-webkit-scrollbar { display: none; }
+    .sub-btn {
+      flex: 0 0 auto;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--muted);
+      padding: 7px 12px;
+      border-radius: 99px;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all .2s ease;
+    }
+    .sub-btn.active {
+      background: #fff3e3;
+      border-color: var(--orange);
+      color: #7c3b00;
+    }
+
+    /* Page Card */
+    .page-card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      padding: 16px;
+      box-shadow: 0 2px 14px rgba(23,44,69,0.06);
+      animation: hbPageSlide .38s cubic-bezier(.22,1,.36,1);
+    }
+    .page-kicker {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--soft);
+      color: var(--navy);
+      padding: 4px 10px;
+      border-radius: 99px;
+      font-size: 11px;
+      font-weight: 800;
+    }
+    .page-title {
+      margin: 10px 0 4px;
+      font-size: clamp(19px, 4.6vw, 25px);
+      font-weight: 800;
+      color: var(--navy);
+      line-height: 1.3;
+    }
+    .page-intro {
+      margin: 0 0 14px;
+      font-size: 14px;
+      color: var(--muted);
+      line-height: 1.6;
+    }
+
+    /* Two-column layout on desktop, stacked on mobile */
+    .page-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 16px;
+      align-items: start;
+    }
+    @media (min-width: 820px) {
+      .page-grid { grid-template-columns: 1.15fr 0.85fr; gap: 20px; }
+      .page-card { padding: 22px; }
+    }
+
+    /* Screenshot Frame + Animated Pins */
+    .shot-frame {
+      position: relative;
+      border-radius: 16px;
+      overflow: hidden;
+      border: 2px solid #d7dfe9;
+      background: #e9edf3;
+      box-shadow: 0 8px 24px rgba(23,44,69,0.12);
+    }
+    .shot-frame.mobile-shot {
+      max-width: 340px;
+      margin: 0 auto;
+    }
+    .shot-frame img {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+    .pin {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      width: 30px;
+      height: 30px;
+      border-radius: 99px;
+      border: 2.5px solid #fff;
+      background: var(--orange);
+      color: #1e1206;
+      font-weight: 900;
+      font-size: 13px;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      z-index: 5;
+      box-shadow: 0 3px 12px rgba(0,0,0,0.28);
+      transition: transform .22s ease, background .22s ease;
+    }
+    .pin::before {
+      content: '';
+      position: absolute;
+      inset: -6px;
+      border-radius: 99px;
+      border: 2.5px solid var(--orange);
+      animation: hbPulseRing 1.9s ease-out infinite;
+      pointer-events: none;
+    }
+    .pin.active {
+      background: var(--navy);
+      color: #fff;
+      transform: translate(-50%, -50%) scale(1.24);
+      z-index: 6;
+    }
+    .pin.active::before {
+      border-color: var(--navy);
+      animation-duration: 1.1s;
+    }
+    .tap-hint {
+      text-align: center;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--muted);
+      margin-top: 8px;
+    }
+
+    /* Callout Legend Cards */
+    .steps {
+      display: grid;
+      gap: 10px;
+    }
+    .step-item {
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+      background: var(--paper);
+      border: 1.5px solid var(--line);
+      border-radius: 14px;
+      padding: 11px 12px;
+      cursor: pointer;
+      transition: all .22s ease;
+      text-align: left;
+      width: 100%;
+      font-family: inherit;
+    }
+    .step-item:hover { border-color: #b7c6db; }
+    .step-item.active {
+      background: #edf3fb;
+      border-color: var(--navy);
+      box-shadow: 0 4px 12px rgba(31,58,95,0.12);
+      transform: translateY(-1px);
+    }
+    .step-num {
+      width: 26px;
+      height: 26px;
+      border-radius: 99px;
+      background: var(--orange);
+      color: #1e1206;
+      font-size: 13px;
+      font-weight: 900;
+      display: grid;
+      place-items: center;
+      flex: 0 0 auto;
+      margin-top: 1px;
+    }
+    .step-item.active .step-num {
+      background: var(--navy);
+      color: #fff;
+    }
+    .step-title { font-size: 14px; font-weight: 800; color: var(--navy); line-height: 1.3; }
+    .step-desc { font-size: 12.5px; color: #36414f; line-height: 1.5; margin-top: 2px; }
+
+    /* Tip Box */
+    .tip-box {
+      margin-top: 12px;
+      padding: 11px 13px;
+      border-radius: 14px;
+      background: #eaf5e9;
+      border: 1px solid #b5dfb4;
+      color: #1b4d1e;
+      font-size: 12.5px;
+      line-height: 1.55;
+      font-weight: 600;
+    }
+    .color-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 10px;
+    }
+    .chip {
+      padding: 4px 9px;
+      border-radius: 99px;
+      font-size: 11px;
+      font-weight: 800;
+    }
+
+    /* Fixed Bottom Nav */
+    .bottom-nav {
+      position: fixed;
+      inset-x: 0;
+      bottom: 0;
+      z-index: 25;
+      background: rgba(255,255,255,0.96);
+      backdrop-filter: blur(8px);
+      border-top: 1px solid var(--line);
+      padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+    }
+    .bottom-inner {
+      max-width: 1040px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      gap: 8px;
+      align-items: center;
+    }
+    .nav-btn {
+      min-height: 46px;
+      border-radius: 13px;
+      border: 1.5px solid var(--line);
+      background: var(--surface);
+      color: var(--navy);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 800;
+      cursor: pointer;
+      transition: transform .15s, background .15s;
+    }
+    .nav-btn.primary {
+      background: var(--navy);
+      border-color: var(--navy);
+      color: #fff;
+    }
+    .nav-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+    .nav-btn:active:not(:disabled) { transform: scale(0.97); }
+    .page-counter { font-size: 12px; font-weight: 800; color: var(--muted); text-align: center; white-space: nowrap; padding: 0 4px; }
+
+    /* Animations */
+    @keyframes hbPulseRing {
+      0% { transform: scale(0.8); opacity: 0.9; }
+      100% { transform: scale(1.65); opacity: 0; }
+    }
+    @keyframes hbPageSlide {
+      0% { opacity: 0; transform: translateY(14px) scale(0.99); }
+      100% { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    @keyframes hbFloat {
+      0%, 100% { transform: translateY(0); }
+      50% { transform: translateY(-4px); }
+    }
+  </style>
+</head>
+<body>
+  <header class="hero">
+    <div class="hero-inner">
+      <div class="hero-top">
+        <div class="brand">
+          <div class="brand-icon">H</div>
+          <div>
+            <div class="brand-name">HazriBook<span style="color:#f28c28">.</span></div>
+            <div class="brand-sub">पूरा हिंदी यूज़र गाइड · अध्याय 1–5</div>
+          </div>
+        </div>
+        <a href="/" class="back-app">← ऐप खोलें</a>
+      </div>
+      <h1 class="hero-title">हर बटन, हर स्क्रीन — फोटो और एनिमेशन के साथ सीखें</h1>
+      <p class="hero-desc">अध्याय चुनें, फोटो पर चमकते नंबर (1, 2, 3...) दबाएँ और तुरंत समझें कौन-सा बटन क्या काम करता है।</p>
+      <div class="progress-wrap">
+        <div class="progress-track"><div id="progressFill" class="progress-fill"></div></div>
+        <div id="progressLabel" class="progress-label">1 / 15</div>
+      </div>
+    </div>
+  </header>
+
+  <nav class="chapter-bar" aria-label="अध्याय चुनें">
+    <div id="chapterBar" class="chapter-scroll"></div>
+  </nav>
+
+  <main class="container">
+    <div id="subPages" class="subpages" role="tablist"></div>
+    <article id="pageCard" class="page-card"></article>
+  </main>
+
+  <footer class="bottom-nav">
+    <div class="bottom-inner">
+      <button id="prevBtn" class="nav-btn" type="button">← पिछला पेज</button>
+      <div id="pageCounter" class="page-counter">1 / 15</div>
+      <button id="nextBtn" class="nav-btn primary" type="button">अगला पेज →</button>
+    </div>
+  </footer>
+
+  <script>
+    const chapters = [
+      {
+        id: 1,
+        name: 'शुरुआत व लॉगिन',
+        pages: [
+          {
+            code: '1.1',
+            title: 'लॉगिन, नया खाता और इनवाइट कोड',
+            intro: 'HazriBook बिना OTP के चलता है। अपना मोबाइल नंबर और पासवर्ड डालकर तुरंत लॉगिन करें।',
+            img: 'img/ch1-login.png',
+            mobile: false,
+            tip: 'एक बार लॉगिन करने के बाद आप पूरा 1 दिन (24 घंटे) लॉग-इन रहेंगे। अगले दिन सुरक्षा के लिए अपने-आप लॉगआउट हो जाएगा।',
+            pins: [
+              { x: 64, y: 18, title: 'लॉगिन / नया खाता / इनवाइट कोड', desc: 'मालिक हैं तो "Register" से नया खाता बनाएँ। मुंशी को जोड़ना हो तो "Invite Code" चुनें।' },
+              { x: 70, y: 38, title: 'मोबाइल नंबर या ईमेल', desc: 'यहाँ अपना 10 अंकों का रजिस्टर्ड मोबाइल नंबर (जैसे 9911252940) डालें।' },
+              { x: 70, y: 50, title: 'पासवर्ड और आँख वाला बटन', desc: 'पासवर्ड सही से चेक करने के लिए दाएँ कोने के आँख बटन से देख सकते हैं।' },
+              { x: 70, y: 63, title: 'Sign In (लॉगिन करें)', desc: 'दबाते ही आपका डिजिटल रजिस्टर खुल जाएगा।' },
+              { x: 70, y: 74, title: 'पासवर्ड भूल गए?', desc: 'रिकवरी कोड से नया पासवर्ड बना सकते हैं — कोई OTP नहीं लगता।' }
+            ]
+          },
+          {
+            code: '1.2',
+            title: 'होम डैशबोर्ड (मोबाइल पर)',
+            intro: 'मोबाइल खोलते ही सबसे पहले आज की हाज़री, बाकी पैसा और ज़रूरी बटन एक साथ दिखते हैं।',
+            img: 'img/ch1-home-mobile.png',
+            mobile: true,
+            tip: 'अगर आपने 4-अंक m-PIN सेट किया है, तो उसी दिन दोबारा ऐप खोलने पर सिर्फ़ कीपैड से PIN दबाते ही खुल जाएगा — Google का "Save Password" पॉपअप भी नहीं आएगा।',
+            pins: [
+              { x: 35, y: 5, title: 'साइट चुनें (Site Chip)', desc: 'अगर आपकी कई साइट्स हैं, तो यहाँ से तुरंत साइट बदल सकते हैं।' },
+              { x: 69, y: 5, title: 'हरा सिंक डॉट (Sync Dot)', desc: 'हरा मतलब आपका पूरा डेटा सर्वर पर सुरक्षित सेव है।' },
+              { x: 83, y: 5, title: 'HI / EN भाषा बदलें', desc: 'एक टैप में पूरा ऐप हिंदी या English में बदलें।' },
+              { x: 50, y: 24, title: 'आज की हाज़री कार्ड', desc: 'कितने हाज़िर, कितने बाकी और आज की कुल मज़दूरी तुरंत दिखती है।' },
+              { x: 50, y: 45, title: 'कुल देना है / पेशगी', desc: 'बाज़ार में कुल कितना पैसा देना बाकी है, साफ़ लाल रंग में दिखता है।' },
+              { x: 50, y: 94, title: 'नीचे के 5 मुख्य बटन', desc: 'होम · हाज़री · मज़दूर · पैसा · और — हर काम एक अंगूठे से!' }
+            ]
+          },
+          {
+            code: '1.3',
+            title: 'होम डैशबोर्ड (कंप्यूटर पर)',
+            intro: 'बड़ी स्क्रीन या लैपटॉप पर बाईं ओर मुख्य मेनू और दाईं ओर सारा हिसाब साफ़ दिखता है।',
+            img: 'img/ch1-home-desktop.png',
+            mobile: false,
+            tip: 'सभी तारीखें पूरे ऐप में DD-MM-YYYY (जैसे 27-12-2026) में दिखती हैं ताकि पढ़ने में कोई गलती न हो।',
+            pins: [
+              { x: 10, y: 28, title: 'बाईं मेनू (Sidebar)', desc: 'Home, Hazri, Workers, Paisa, Reports और More पर तुरंत जाएँ।' },
+              { x: 52, y: 24, title: 'आज की हाज़री व बटन', desc: 'सीधे "Mark Hazri" या "Give Paisa" दबाकर काम शुरू करें।' },
+              { x: 78, y: 42, title: 'सबसे ज़्यादा बाकी वाले मज़दूर', desc: 'जिनका हिसाब ज़्यादा बाकी है, उनके नाम के सामने से तुरंत भुगतान करें।' },
+              { x: 52, y: 74, title: '7 दिन का ग्राफ़', desc: 'पिछले 7 दिनों में रोज़ कितने मज़दूर आए और कितना खर्च हुआ।' }
+            ]
+          }
+        ]
+      },
+      {
+        id: 2,
+        name: 'मज़दूर प्रबंधन',
+        pages: [
+          {
+            code: '2.1',
+            title: 'नया मज़दूर जोड़ें (Add Worker)',
+            intro: 'सिर्फ़ नाम, मोबाइल, दर और श्रेणी (Labour / Skilled / Staff) चुनें — मज़दूर तुरंत जुड़ जाता है।',
+            img: 'img/ch2-add-worker.png',
+            mobile: false,
+            tip: 'जब आप "Staff (Monthly)" चुनते हैं तो दर वाला बॉक्स अपने-आप "Monthly salary (₹)" बन जाता है। हर बार नया मज़दूर जोड़ने पर श्रेणी अपने-आप "Labour" पर रीसेट हो जाती है।',
+            pins: [
+              { x: 50, y: 28, title: 'मज़दूर का नाम', desc: 'अंग्रेज़ी/हिंग्लिश में नाम लिखें (जैसे Raju Mistri) ताकि PDF में साफ़ दिखे।' },
+              { x: 50, y: 41, title: 'मोबाइल नंबर (WhatsApp के लिए)', desc: 'यही नंबर सीधे WhatsApp स्टेटमेंट भेजने में इस्तेमाल होता है।' },
+              { x: 50, y: 54, title: 'रोज़ की दर या मासिक वेतन', desc: 'मज़दूर के लिए रोज़ाना दर (जैसे 600) और स्टाफ़ के लिए महीने की सैलरी डालें।' },
+              { x: 50, y: 69, title: 'श्रेणी व जोड़ने का बटन', desc: 'Category चुनकर "Add worker" दबाएँ।' }
+            ]
+          },
+          {
+            code: '2.2',
+            title: 'मज़दूर सूची और मोबाइल प्रोफ़ाइल पॉपअप',
+            intro: 'मोबाइल पर किसी भी मज़दूर के नाम पर टैप करते ही वहीं पॉपअप खुल जाता है — नीचे स्क्रॉल करने की ज़रूरत नहीं!',
+            img: 'img/ch2-workers-mobile.png',
+            mobile: true,
+            tip: 'पॉपअप में सबसे ऊपर बाईं ओर बड़ा "← वापस / Back" बटन दिया गया है। Call और WhatsApp आइकॉन सीधे लाइन पर ही उपलब्ध हैं।',
+            pins: [
+              { x: 35, y: 18, title: 'खोजें (Search Box)', desc: 'नाम, नंबर या काम लिखते ही मज़दूर फ़िल्टर हो जाता है।' },
+              { x: 75, y: 18, title: 'बाकी / पेशगी फ़िल्टर', desc: 'सिर्फ़ जिनका पैसा देना है या लेना है, उन्हें एक टैप में देखें।' },
+              { x: 35, y: 40, title: 'नाम पर टैप → पॉपअप प्रोफ़ाइल', desc: 'बैलेंस, दर, महीने की हाज़री, पैसा दें, PDF, बदलें और आर्काइव सब पॉपअप में!' },
+              { x: 64, y: 40, title: 'राइट-साइड में लाइव बाकी', desc: 'लाल = देना है (Dena hai) · हरा = लेना है (Lena hai)।' },
+              { x: 86, y: 40, title: 'Call और WhatsApp', desc: 'सीधे फ़ोन लगाएँ या WhatsApp चैट खोलें।' }
+            ]
+          },
+          {
+            code: '2.3',
+            title: 'मज़दूर की जानकारी या दर बदलें (Edit)',
+            intro: 'नाम, मोबाइल, श्रेणी, UPI या नई दर बदलें — पुरानी हाज़री का हिसाब सुरक्षित रहता है।',
+            img: 'img/ch2-edit-worker.png',
+            mobile: false,
+            tip: 'अगर कोई मज़दूर काम छोड़ दे तो "Archive" दबाएँ। पुराना हिसाब सुरक्षित रहेगा और ज़रूरत पड़ने पर More → Archived Workers से वापस जोड़ सकते हैं।',
+            pins: [
+              { x: 50, y: 31, title: 'नाम और मोबाइल नंबर', desc: 'गलत नंबर सुधरते ही WhatsApp उसी नए नंबर पर जाएगा।' },
+              { x: 50, y: 48, title: 'श्रेणी और दर प्रकार (Day / Month)', desc: 'रोज़ाना, मासिक या घंटे के हिसाब से दर तय करें।' },
+              { x: 50, y: 61, title: 'नई दर (पुरानी हाज़री सुरक्षित)', desc: 'बदली हुई दर सिर्फ़ नई हाज़री पर लागू होगी।' },
+              { x: 50, y: 80, title: 'बदलाव सेव करें', desc: 'दबाते ही नया डेटा सर्वर पर सेव हो जाता है।' }
+            ]
+          }
+        ]
+      },
+      {
+        id: 3,
+        name: 'हाज़री व काम',
+        pages: [
+          {
+            code: '3.1',
+            title: 'रोज़ की हाज़री (रंग और एनिमेशन के साथ)',
+            intro: 'हर यूनिट (0, 0.5, 1, 1.5, 2) का अपना अलग रंग है। टैप करते ही 1.1 सेकंड तक सिलेक्टेड रंग दिखता है!',
+            img: 'img/ch3-hazri-mobile.png',
+            mobile: true,
+            tip: 'आज से आगे की (भविष्य की) तारीख लॉक है ताकि गलती से आने वाले कल की हाज़री न लग जाए।',
+            colors: [
+              { lbl: '✕ गैरहाज़िर (0)', bg: '#ffefed', fg: '#c62828' },
+              { lbl: '½ आधी (0.5)', bg: '#fff3d9', fg: '#805100' },
+              { lbl: '1 पूरी', bg: '#eaf5e9', fg: '#2e7d32' },
+              { lbl: '1.5 डेढ़', bg: '#e4f6f2', fg: '#00695f' },
+              { lbl: '2 डबल', bg: '#eaf0fa', fg: '#1f3a5f' }
+            ],
+            pins: [
+              { x: 45, y: 12, title: 'तारीख पट्टी (पिछली / अगली)', desc: '‹ दबाकर पुरानी तारीख की हाज़री लगाएँ। › आज के बाद लॉक रहता है।' },
+              { x: 89, y: 12, title: 'खोज आइकॉन', desc: 'भीड़ वाले दिन नाम खोजकर तुरंत हाज़री लगाएँ।' },
+              { x: 28, y: 24, title: 'सब हाज़िर (1) / कल जैसा', desc: 'एक टैप में पूरी टीम को हाज़िर करें या कल की हाज़री कॉपी करें।' },
+              { x: 50, y: 45, title: '5 रंगीन हाज़री बटन', desc: 'दबाते ही गहरा रंग और हल्का पॉप एनिमेशन दिखता है ताकि पक्का पता चले कि लग गया!' },
+              { x: 50, y: 92, title: 'हाज़री सेव करें पट्टी', desc: 'बदलाव करते ही नीचे सेव बटन आ जाता है।' }
+            ]
+          },
+          {
+            code: '3.2',
+            title: 'महीने भर की हाज़री (Month View)',
+            intro: 'एक ही ग्रिड में पूरे महीने की सभी तारीखों (1 से 31) का हिसाब देखें।',
+            img: 'img/ch3-hazri-month.png',
+            mobile: false,
+            tip: 'लाल रंग = गैरहाज़िर, हरा = पूरी, पीला = आधी, नीला/हरा = OT (1.5/2)। बाईं ओर मज़दूर का नाम फिक्स रहता है।',
+            pins: [
+              { x: 35, y: 16, title: 'Daily / Month / Work टैब', desc: 'यहीं से रोज़ की, महीने की या काम की एंट्री पर जाएँ।' },
+              { x: 18, y: 48, title: 'मज़दूर का नाम (फिक्स कॉलम)', desc: 'दाएँ-बाएँ खिसकाने पर भी नाम दिखता रहता है।' },
+              { x: 60, y: 48, title: 'तारीख के हिसाब से रंगीन बॉक्स', desc: 'जिस दिन की हाज़री छूट गई है वह तुरंत दिख जाती है।' },
+              { x: 88, y: 48, title: 'कुल यूनिट', desc: 'महीने में कितने दिन/यूनिट काम हुआ, उसका सही जोड़।' }
+            ]
+          },
+          {
+            code: '3.3',
+            title: 'काम का रजिस्टर (Piece-Rate Work Log)',
+            intro: 'प्लास्टर, चिनाई, शटरिंग या पेंटिंग का मापा हुआ काम दर्ज करें।',
+            img: 'img/ch3-work-log.png',
+            mobile: false,
+            tip: 'अगर काम की रकम मज़दूर की कमाई में जोड़नी है तो "+ Log" से ठीक पहले "Include in earnings" टिक करना न भूलें।',
+            pins: [
+              { x: 25, y: 31, title: 'मज़दूर और काम का प्रकार', desc: 'मज़दूर चुनें और काम (जैसे Brickwork / Plaster) चुनें।' },
+              { x: 56, y: 31, title: 'मात्रा (Qty)', desc: 'कितना काम हुआ (जैसे 120 sq ft) डालें।' },
+              { x: 30, y: 42, title: 'हिसाब में जोड़ें (Checkbox)', desc: 'टिक करते ही काम की कीमत सीधे मज़दूर के खाते में जुड़ जाती है।' },
+              { x: 86, y: 42, title: '+ Log बटन', desc: 'दबाते ही काम सूची में DD-MM-YYYY तारीख के साथ सेव हो जाता है।' }
+            ]
+          }
+        ]
+      },
+      {
+        id: 4,
+        name: 'पैसा व हिसाब',
+        pages: [
+          {
+            code: '4.1',
+            title: 'पैसा और खाता (बड़े Edit और Reverse बटन)',
+            intro: 'सारे भुगतान, पेशगी और कटौती यहाँ दिखते हैं। Bonus और Opening जैसी फ़ालतू फ़ील्ड हटा दी गई हैं।',
+            img: 'img/ch4-paisa-mobile.png',
+            mobile: true,
+            tip: 'गलत आदमी पर चढ़ जाए तो "बदलें (Edit)" से सही करें, और गलती से हुई एंट्री को बड़े "उलटें (Reverse)" बटन से उलटें। उलटी हुई एंट्री Reports व PDF से अपने-आप हट जाती है!',
+            pins: [
+              { x: 50, y: 12, title: 'Ledger · Settlement · Baaki', desc: 'तीनों पैसों के सेक्शन एक ही स्क्रीन पर ऊपर हैं।' },
+              { x: 76, y: 24, title: '+ Record Paisa बटन', desc: 'नया भुगतान, पेशगी या कटौती दर्ज करने के लिए दबाएँ।' },
+              { x: 50, y: 42, title: 'कुल देना है / पेशगी / भुगतान', desc: 'रिवर्स की गई रकम इन जोड़ में नहीं गिनी जाती।' },
+              { x: 50, y: 66, title: 'All · Payment · Advance · Deduction', desc: 'साफ़ 5 फ़िल्टर — न कोई Bonus, न Opening।' },
+              { x: 76, y: 82, title: 'बड़े Edit और Reverse बटन', desc: 'मोबाइल पर अंगूठे से आसानी से दबने वाले बड़े बटन!' }
+            ]
+          },
+          {
+            code: '4.2',
+            title: 'पैसा दर्ज करें (डिफ़ॉल्ट खाली + सर्च पॉपअप)',
+            intro: 'अब गलती से पहला मज़दूर पहले से सिलेक्ट नहीं होता — पहले मज़दूर चुनना ज़रूरी है!',
+            img: 'img/ch4-record-paisa.png',
+            mobile: false,
+            tip: 'तारीख, CASH/UPI/BANK और रकम डालने के बाद नीचे नया बाकी (New Balance) तुरंत दिखता है ताकि गलत रकम न सेव हो।',
+            pins: [
+              { x: 50, y: 18, title: 'मज़दूर चुनें (सर्च पॉपअप)', desc: 'टैप करते ही अलग साफ़ पॉपअप खुलता है जिसमें नाम/नंबर खोजकर मज़दूर चुनें।' },
+              { x: 50, y: 34, title: 'सिर्फ़ 3 साफ़ प्रकार', desc: 'Payment (भुगतान) · Advance (पेशगी) · Deduction (कटौती)।' },
+              { x: 50, y: 43, title: 'तारीख और CASH / UPI / BANK', desc: 'Today, Yesterday या कैलेंडर चुनें और पेमेंट मोड दबाएँ।' },
+              { x: 50, y: 68, title: 'बड़ा नंबर कीपैड', desc: 'तेज़ी से रकम लिखें — 00 और ⌫ बटन साथ हैं।' },
+              { x: 50, y: 92, title: 'Save amount बटन', desc: 'जब तक मज़दूर चुना न हो और रकम > 0 न हो, यह लॉक रहता है।' }
+            ]
+          },
+          {
+            code: '4.3',
+            title: 'सेटलमेंट और अवधि लॉक (Settlement)',
+            intro: 'महीना या हफ़्ता पूरा होने पर सबका शुद्ध हिसाब एक साथ देखें और लॉक करें।',
+            img: 'img/ch4-settlement.png',
+            mobile: false,
+            tip: 'Settlement Preview अब 6 गुना तेज़ है! इसमें से उलटी (reversed) एंट्रियाँ हट जाती हैं ताकि सही Payment और Advance दिखे।',
+            pins: [
+              { x: 30, y: 27, title: 'कब से कब तक की अवधि', desc: 'तारीख चुनें और "Preview" दबाकर तुरंत सबका हिसाब निकालें।' },
+              { x: 84, y: 27, title: 'कुल देय राशि (Total Payable)', desc: 'सभी मज़दूरों का शुद्ध देना बाकी यहाँ एक साथ दिखता है।' },
+              { x: 50, y: 52, title: 'साफ़ कॉलम (बिना Bonus/Opening)', desc: 'सिर्फ़ Worker, Earned, Advance, Paid, Deduction और Payable!' },
+              { x: 85, y: 18, title: 'Close & Lock', desc: 'हिसाब पक्का होने के बाद लॉक करें ताकि कोई पुरानी एंट्री बदल न सके।' }
+            ]
+          }
+        ]
+      },
+      {
+        id: 5,
+        name: 'रिपोर्ट व सेटिंग्स',
+        pages: [
+          {
+            code: '5.1',
+            title: 'मज़दूर स्टेटमेंट (साफ़ 1-पेज PDF + WhatsApp)',
+            intro: 'पूरा महीना एक ही साफ़ A4 पेज में — कोई फ़ालतू ₹0 वाली लाइन नहीं और उलटी हुई एंट्री भी नहीं!',
+            img: 'img/ch5-statement.png',
+            mobile: false,
+            tip: 'हरा WhatsApp बटन सीधे मज़दूर के डेटाबेस में सेव नंबर पर जाता है। मोबाइल पर बिना डाउनलोड किए Share Sheet से 1-पेज PDF भेज सकते हैं! जब चाहें तभी "Download PDF" दबाएँ।',
+            pins: [
+              { x: 36, y: 17, title: 'मज़दूर और महीना बदलें', desc: 'किसी भी मज़दूर और पुराने महीने का स्टेटमेंट तुरंत देखें।' },
+              { x: 65, y: 17, title: 'WhatsApp और Download PDF', desc: 'सीधे WhatsApp पर भेजें या अलग से PDF डाउनलोड करें।' },
+              { x: 55, y: 48, title: '1–31 रंगीन हाज़री कैलेंडर', desc: 'हर दिन की हाज़री साफ़ रंगों में दिखेगी।' },
+              { x: 55, y: 74, title: 'सिर्फ़ असली पेमेंट दिखेंगी', desc: 'रिवर्स की गई एंट्री और ₹0 वाले Bonus/Opening/Deduction अपने-आप गायब!' }
+            ]
+          },
+          {
+            code: '5.2',
+            title: 'महीना सारांश (Month-Wise Overview)',
+            intro: 'साल भर की मज़दूरी बनाम भुगतान का ग्राफ़ और टेबल एक जगह।',
+            img: 'img/ch5-monthwise.png',
+            mobile: false,
+            tip: 'किसी भी महीने की लाइन या बार पर क्लिक करते ही उसका पूरा Site Summary खुल जाता है।',
+            pins: [
+              { x: 50, y: 27, title: '3 साफ़ कार्ड', desc: 'Total Wages, Total Paid Out और Total Units।' },
+              { x: 50, y: 52, title: 'मज़दूरी बनाम भुगतान ग्राफ़', desc: 'नीला बार = मज़दूरी · नारंगी बार = भुगतान।' },
+              { x: 50, y: 78, title: 'महीनावार टेबल', desc: 'CSV/Excel में डाउनलोड करके सीए/ऑफिस को भेज सकते हैं।' }
+            ]
+          },
+          {
+            code: '5.3',
+            title: 'और / सेटिंग्स (m-PIN, साइट्स, मुंशी और डार्क मोड)',
+            intro: 'सारी ज़रूरी सेटिंग्स एक ही जगह — Activity Log हटाकर इसे एकदम साफ़ रखा गया है।',
+            img: 'img/ch5-more-mobile.png',
+            mobile: true,
+            tip: '4-अंक m-PIN क्लाउड पर सिंक होता है, इसलिए सभी फ़ोन और कंप्यूटर पर एक ही PIN चलेगा। मुंशी को सिर्फ़ 6-अंक का WhatsApp कोड भेजकर जोड़ें।',
+            pins: [
+              { x: 50, y: 22, title: 'खाता और बिज़नेस नाम', desc: 'आपका नाम, रोल (Owner/Munshi) और मोबाइल नंबर।' },
+              { x: 50, y: 42, title: 'मज़दूर, रिपोर्ट व सेटलमेंट शॉर्टकट', desc: 'तेज़ी से काम पर जाने के लिए बड़े बटन।' },
+              { x: 50, y: 63, title: '4-अंक m-PIN (क्लाउड सिंक)', desc: 'चालू/बदलें/बंद करें — Google पासवर्ड पॉपअप अब नहीं आएगा।' },
+              { x: 50, y: 80, title: 'साइट, नियम, इनवाइट और डार्क मोड', desc: 'नई साइट जोड़ें, मुंशी इनवाइट कोड बनाएँ और रात में डार्क मोड चलाएँ।' }
+            ]
+          }
+        ]
+      }
+    ];
+
+    const flatPages = [];
+    chapters.forEach(ch => ch.pages.forEach(p => flatPages.push({ chapter: ch, page: p })));
+
+    let currentIdx = 0;
+    let activePin = 0;
+
+    const chapterBar = document.getElementById('chapterBar');
+    const subPages = document.getElementById('subPages');
+    const pageCard = document.getElementById('pageCard');
+    const progressFill = document.getElementById('progressFill');
+    const progressLabel = document.getElementById('progressLabel');
+    const pageCounter = document.getElementById('pageCounter');
+    const prevBtn = document.getElementById('prevBtn');
+    const nextBtn = document.getElementById('nextBtn');
+
+    function render() {
+      const { chapter, page } = flatPages[currentIdx];
+      const total = flatPages.length;
+      const pct = Math.round(((currentIdx + 1) / total) * 100);
+      progressFill.style.width = pct + '%';
+      progressLabel.textContent = `${currentIdx + 1} / ${total}`;
+      pageCounter.textContent = `${page.code} · (${currentIdx + 1}/${total})`;
+      prevBtn.disabled = currentIdx === 0;
+      nextBtn.disabled = currentIdx === total - 1;
+      nextBtn.textContent = currentIdx === total - 1 ? 'पूरा हुआ ✓' : 'अगला पेज →';
+
+      // Render Chapter Tabs
+      chapterBar.innerHTML = chapters.map(ch => `
+        <button type="button" class="ch-btn ${ch.id === chapter.id ? 'active' : ''}" data-ch="${ch.id}">
+          <span class="ch-num">अध्याय ${ch.id}:</span>${ch.name}
+        </button>
+      `).join('');
+      chapterBar.querySelectorAll('.ch-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const id = Number(btn.dataset.ch);
+          const idx = flatPages.findIndex(x => x.chapter.id === id);
+          if (idx >= 0) { currentIdx = idx; activePin = 0; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+        });
+      });
+      const activeChBtn = chapterBar.querySelector('.ch-btn.active');
+      if (activeChBtn) activeChBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+
+      // Render Sub-pages inside active chapter
+      subPages.innerHTML = chapter.pages.map(p => {
+        const idx = flatPages.findIndex(x => x.page.code === p.code);
+        return `<button type="button" class="sub-btn ${idx === currentIdx ? 'active' : ''}" data-idx="${idx}">${p.code} ${p.title.split('(')[0].trim()}</button>`;
+      }).join('');
+      subPages.querySelectorAll('.sub-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          currentIdx = Number(btn.dataset.idx);
+          activePin = 0;
+          render();
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        });
+      });
+
+      // Render Page Content with animated callout pins
+      const colorsHtml = page.colors
+        ? `<div class="color-legend">${page.colors.map(c => `<span class="chip" style="background:${c.bg};color:${c.fg};border:1px solid ${c.fg}33">${c.lbl}</span>`).join('')}</div>`
+        : '';
+
+      const pinsHtml = page.pins.map((p, i) => `
+        <button
+          type="button"
+          class="pin ${i === activePin ? 'active' : ''}"
+          style="left:${p.x}%;top:${p.y}%"
+          data-pin="${i}"
+          aria-label="${i + 1}: ${p.title}"
+        >${i + 1}</button>
+      `).join('');
+
+      const stepsHtml = page.pins.map((p, i) => `
+        <button type="button" class="step-item ${i === activePin ? 'active' : ''}" data-pin="${i}">
+          <span class="step-num">${i + 1}</span>
+          <span>
+            <span class="step-title" style="display:block">${p.title}</span>
+            <span class="step-desc" style="display:block">${p.desc}</span>
+          </span>
+        </button>
+      `).join('');
+
+      pageCard.innerHTML = `
+        <div class="page-kicker">अध्याय ${chapter.id} · पेज ${page.code}</div>
+        <h2 class="page-title">${page.title}</h2>
+        <p class="page-intro">${page.intro}</p>
+        <div class="page-grid">
+          <div>
+            <div class="shot-frame ${page.mobile ? 'mobile-shot' : ''}">
+              <img src="${page.img}" alt="${page.title}" loading="eager" />
+              ${pinsHtml}
+            </div>
+            <div class="tap-hint">👆 फोटो पर चमकते नंबर (1, 2, 3...) दबाकर देखें</div>
+            ${colorsHtml}
+          </div>
+          <div>
+            <div class="steps">${stepsHtml}</div>
+            ${page.tip ? `<div class="tip-box">💡 <strong>खास टिप:</strong> ${page.tip}</div>` : ''}
+          </div>
+        </div>
+      `;
+
+      // Restart animation cleanly
+      pageCard.style.animation = 'none';
+      void pageCard.offsetWidth;
+      pageCard.style.animation = '';
+
+      // Bind pin <-> step sync
+      pageCard.querySelectorAll('[data-pin]').forEach(el => {
+        el.addEventListener('click', () => {
+          activePin = Number(el.dataset.pin);
+          pageCard.querySelectorAll('[data-pin]').forEach(x => {
+            x.classList.toggle('active', Number(x.dataset.pin) === activePin);
+          });
+          const targetStep = pageCard.querySelector(`.step-item[data-pin="${activePin}"]`);
+          if (targetStep && window.innerWidth < 820) {
+            targetStep.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          }
+        });
+      });
+    }
+
+    prevBtn.addEventListener('click', () => {
+      if (currentIdx > 0) { currentIdx--; activePin = 0; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+    });
+    nextBtn.addEventListener('click', () => {
+      if (currentIdx < flatPages.length - 1) { currentIdx++; activePin = 0; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+    });
+
+    // Keyboard arrow support on desktop
+    window.addEventListener('keydown', e => {
+      if (e.key === 'ArrowRight' && currentIdx < flatPages.length - 1) { currentIdx++; activePin = 0; render(); }
+      if (e.key === 'ArrowLeft' && currentIdx > 0) { currentIdx--; activePin = 0; render(); }
+    });
+
+    render();
+  </script>
+</body>
+</html>

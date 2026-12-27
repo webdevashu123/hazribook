@@ -621,4 +621,62 @@ describe('HazriBook API v1 Integration (Real PostgreSQL via PGlite, NO OTP)', ()
     assert.ok(String(waRes.body.whatsapp_url).startsWith('https://wa.me/919811100001?text='));
     assert.equal(waRes.body.pdf_available, true);
   });
+
+  it('excludes reversed transactions and reversal rows from all reports, PDF & settlement preview', async () => {
+    const wRev = await api(baseUrl, 'POST', '/api/v1/workers', {
+      token: ownerToken,
+      body: { name: 'Net Report Worker', phone: '9833300001', category: 'labour', rate_type: 'day', rate_paise: 50000, site_ids: [siteId] },
+    });
+    assert.equal(wRev.status, 201);
+    const wid = wRev.body.worker.id;
+
+    // Record a ₹400 payment on 2026-06-10 (unlocked month) and immediately reverse it
+    const p = await api(baseUrl, 'POST', '/api/v1/transactions', {
+      token: ownerToken,
+      body: { worker_id: wid, site_id: siteId, txn_date: '2026-06-10', type: 'payment', amount_paise: 40000, mode: 'cash', note: 'Mistake pay' },
+    });
+    assert.equal(p.status, 201);
+    const rv = await api(baseUrl, 'POST', `/api/v1/transactions/${p.body.transaction.id}/reverse`, {
+      token: ownerToken,
+      body: { reason: 'Wrong entry' },
+    });
+    assert.equal(rv.status, 201);
+
+    // Worker Statement must hide BOTH original reversed payment AND reversal row
+    const stmt = await api(baseUrl, 'POST', '/api/v1/reports/worker-statement', {
+      token: ownerToken,
+      body: { worker_id: wid, period_start: '2026-06-01', period_end: '2026-06-30' },
+    });
+    assert.equal(stmt.status, 200);
+    assert.equal(stmt.body.statement.transactions.length, 0);
+    assert.equal(stmt.body.statement.totals.paymentsPaise, 0);
+    assert.equal(stmt.body.statement.totals.balancePaise, 0);
+
+    // Site Summary must show 0 payments for this worker
+    const siteSum = await api(baseUrl, 'POST', '/api/v1/reports/site-summary', {
+      token: ownerToken,
+      body: { site_id: siteId, period_start: '2026-06-01', period_end: '2026-06-30' },
+    });
+    const sumRow = siteSum.body.summary.workers.find((x: any) => x.worker_id === wid);
+    assert.equal(sumRow.payments_paise, 0);
+
+    // Settlement Preview must show 0 payments and 0 payable for this worker
+    const settle = await api(baseUrl, 'POST', '/api/v1/settlements/preview', {
+      token: ownerToken,
+      body: { site_id: siteId, period_start: '2026-06-01', period_end: '2026-06-30' },
+    });
+    const settleRow = settle.body.lines.find((x: any) => x.worker_id === wid);
+    assert.equal(settleRow.payments_paise, 0);
+    assert.equal(settleRow.payable_paise, 0);
+
+    // 1-page PDF must NOT contain "Reversal" or "Mistake pay"
+    const pdfRes = await fetch(`${baseUrl}/api/v1/reports/worker-statement/pdf`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerToken}` },
+      body: JSON.stringify({ worker_id: wid, period_start: '2026-06-01', period_end: '2026-06-30' }),
+    });
+    const pdfText = Buffer.from(await pdfRes.arrayBuffer()).toString('latin1');
+    assert.ok(!pdfText.includes('Reversal'));
+    assert.ok(!pdfText.includes('Mistake pay'));
+  });
 });

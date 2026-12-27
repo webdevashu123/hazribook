@@ -4400,8 +4400,10 @@ var require_routes8 = __commonJS({
        where org_id = $1 and worker_id = any($2::uuid[]) and work_date between $3::date and $4::date and deleted_at is null`, [orgId, workerIds, periodStart, periodEnd]),
         tx.query(`select worker_id, amount_paise from work_logs
        where org_id = $1 and worker_id = any($2::uuid[]) and counts_for_pay and work_date between $3::date and $4::date and deleted_at is null`, [orgId, workerIds, periodStart, periodEnd]),
-        tx.query(`select worker_id, type, direction, amount_paise from transactions
-       where org_id = $1 and worker_id = any($2::uuid[]) and txn_date between $3::date and $4::date and deleted_at is null`, [orgId, workerIds, periodStart, periodEnd])
+        tx.query(`select t.worker_id, t.type, t.direction, t.amount_paise from transactions t
+       where t.org_id = $1 and t.worker_id = any($2::uuid[]) and t.txn_date between $3::date and $4::date and t.deleted_at is null
+         and t.type <> 'reversal'
+         and not exists (select 1 from transactions rv where rv.reverses_txn_id = t.id and rv.deleted_at is null)`, [orgId, workerIds, periodStart, periodEnd])
       ]);
       const openingMap = /* @__PURE__ */ new Map();
       for (const r of prevAttRes.rows)
@@ -5295,10 +5297,12 @@ var require_routes9 = __commonJS({
        from work_logs l join work_types wt on wt.id = l.work_type_id
        where l.org_id = $1 and l.worker_id = $2 and l.work_date between $3::date and $4::date and l.deleted_at is null
        order by l.work_date asc`, [orgId, worker.id, b.period_start, b.period_end]);
-        const txns = await tx.query(`select id, txn_date::text as txn_date, type, direction, amount_paise, mode, note
-       from transactions
-       where org_id = $1 and worker_id = $2 and txn_date between $3::date and $4::date and deleted_at is null
-       order by txn_date asc, created_at asc`, [orgId, worker.id, b.period_start, b.period_end]);
+        const txns = await tx.query(`select t.id, t.txn_date::text as txn_date, t.type, t.direction, t.amount_paise, t.mode, t.note
+       from transactions t
+       where t.org_id = $1 and t.worker_id = $2 and t.txn_date between $3::date and $4::date and t.deleted_at is null
+         and t.type <> 'reversal'
+         and not exists (select 1 from transactions rv where rv.reverses_txn_id = t.id and rv.deleted_at is null)
+       order by t.txn_date asc, t.created_at asc`, [orgId, worker.id, b.period_start, b.period_end]);
         const summary = (0, engine_1.summarizeWorkerPeriod)({
           openingPaise,
           attendanceRows: att.rows.map((a) => ({
@@ -5404,9 +5408,10 @@ var require_routes9 = __commonJS({
          join workers w on w.id = wb.worker_id
          where wb.org_id = $1 and w.status = 'active' and w.deleted_at is null
            and exists (select 1 from worker_sites ws where ws.worker_id = w.id and ws.site_id = $2 and ws.deleted_at is null)`, [req.auth.orgId, siteId]);
-          const paidMonthRes = await tx.query(`select coalesce(sum(amount_paise), 0)::bigint as s from transactions
-         where org_id = $1 and site_id = $2 and type in ('payment', 'advance') and direction = 'debit'
-           and txn_date between $3::date and $4::date and deleted_at is null`, [req.auth.orgId, siteId, monthStart, dateStr]);
+          const paidMonthRes = await tx.query(`select coalesce(sum(t.amount_paise), 0)::bigint as s from transactions t
+         where t.org_id = $1 and t.site_id = $2 and t.type in ('payment', 'advance') and t.direction = 'debit'
+           and t.txn_date between $3::date and $4::date and t.deleted_at is null
+           and not exists (select 1 from transactions rv where rv.reverses_txn_id = t.id and rv.deleted_at is null)`, [req.auth.orgId, siteId, monthStart, dateStr]);
           const topDueRes = canSeeMoney ? await tx.query(`select w.id, w.name, w.category, w.phone_e164, wb.balance_paise
              from worker_balance wb
              join workers w on w.id = wb.worker_id
@@ -5459,9 +5464,10 @@ var require_routes9 = __commonJS({
            coalesce(sum(case when balance_paise > 0 then balance_paise else 0 end), 0)::bigint as outstanding,
            coalesce(sum(case when balance_paise < 0 then abs(balance_paise) else 0 end), 0)::bigint as advance_excess
          from worker_balance where org_id = $1`, [req.auth.orgId]);
-          const advMonth = await tx.query(`select coalesce(sum(amount_paise), 0)::bigint as s from transactions
-         where org_id = $1 and type = 'advance' and direction = 'debit'
-           and txn_date between $2::date and $3::date and deleted_at is null`, [req.auth.orgId, monthStart, dateStr]);
+          const advMonth = await tx.query(`select coalesce(sum(t.amount_paise), 0)::bigint as s from transactions t
+         where t.org_id = $1 and t.type = 'advance' and t.direction = 'debit'
+           and t.txn_date between $2::date and $3::date and t.deleted_at is null
+           and not exists (select 1 from transactions rv where rv.reverses_txn_id = t.id and rv.deleted_at is null)`, [req.auth.orgId, monthStart, dateStr]);
           const topBaaki = canSeeMoney ? await tx.query(`select w.id, w.name, w.category, w.phone_e164, wb.balance_paise
              from worker_balance wb
              join workers w on w.id = wb.worker_id
@@ -5529,10 +5535,12 @@ var require_routes9 = __commonJS({
            from work_logs l join work_types wt on wt.id = l.work_type_id
            where l.org_id = $1 and l.worker_id = $2 and l.work_date between $3::date and $4::date and l.deleted_at is null
            order by l.work_date asc`, [req.auth.orgId, worker.id, b.period_start, b.period_end]);
-          const txns = await tx.query(`select id, txn_date::text as txn_date, type, direction, amount_paise, mode, note
-           from transactions
-           where org_id = $1 and worker_id = $2 and txn_date between $3::date and $4::date and deleted_at is null
-           order by txn_date asc, created_at asc`, [req.auth.orgId, worker.id, b.period_start, b.period_end]);
+          const txns = await tx.query(`select t.id, t.txn_date::text as txn_date, t.type, t.direction, t.amount_paise, t.mode, t.note
+           from transactions t
+           where t.org_id = $1 and t.worker_id = $2 and t.txn_date between $3::date and $4::date and t.deleted_at is null
+             and t.type <> 'reversal'
+             and not exists (select 1 from transactions rv where rv.reverses_txn_id = t.id and rv.deleted_at is null)
+           order by t.txn_date asc, t.created_at asc`, [req.auth.orgId, worker.id, b.period_start, b.period_end]);
           const summary = (0, engine_1.summarizeWorkerPeriod)({
             openingPaise,
             attendanceRows: att.rows.map((a) => ({
@@ -5805,6 +5813,8 @@ var require_routes9 = __commonJS({
                   coalesce(sum(case when t.direction = 'credit' then t.amount_paise else -t.amount_paise end), 0)::bigint as txn_net_paise
            from transactions t
            where t.org_id = $1 and t.txn_date between $2::date and $3::date and t.deleted_at is null ${txnSiteFilter}
+             and t.type <> 'reversal'
+             and not exists (select 1 from transactions rv where rv.reverses_txn_id = t.id and rv.deleted_at is null)
            group by t.worker_id`, attParams);
           const dailyRows = await tx.query(`select a.work_date::text as work_date,
                   count(*) filter (where a.units > 0)::int as present_count,
@@ -5826,7 +5836,9 @@ var require_routes9 = __commonJS({
            where l.org_id = $1 and l.counts_for_pay and l.work_date between $2::date and $3::date and l.deleted_at is null ${wlSiteFilter}`, attParams);
           const txnListRows = await tx.query(`select t.worker_id, t.type, t.direction, t.amount_paise
            from transactions t
-           where t.org_id = $1 and t.txn_date between $2::date and $3::date and t.deleted_at is null ${txnSiteFilter}`, attParams);
+           where t.org_id = $1 and t.txn_date between $2::date and $3::date and t.deleted_at is null ${txnSiteFilter}
+             and t.type <> 'reversal'
+             and not exists (select 1 from transactions rv where rv.reverses_txn_id = t.id and rv.deleted_at is null)`, attParams);
           const attByW = /* @__PURE__ */ new Map();
           for (const r of attListRows.rows) {
             const list = attByW.get(r.worker_id) ?? [];
@@ -5961,8 +5973,10 @@ var require_routes9 = __commonJS({
            from work_logs
            where org_id = $1 and counts_for_pay and work_date between $2::date and $3::date and deleted_at is null ${siteFilterWl}`, params);
           const txnRes = await tx.query(`select to_char(txn_date, 'YYYY-MM') as ym, type, direction, amount_paise
-           from transactions
-           where org_id = $1 and txn_date between $2::date and $3::date and deleted_at is null ${siteFilterTxn}`, params);
+           from transactions t
+           where t.org_id = $1 and t.txn_date between $2::date and $3::date and t.deleted_at is null ${siteFilterTxn}
+             and t.type <> 'reversal'
+             and not exists (select 1 from transactions rv where rv.reverses_txn_id = t.id and rv.deleted_at is null)`, params);
           const attByM = /* @__PURE__ */ new Map();
           for (const r of attRes.rows) {
             const list = attByM.get(r.ym) ?? [];

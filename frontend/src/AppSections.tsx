@@ -703,13 +703,13 @@ export function PaisaSection({
                           {isCredit ? '+' : '−'}{money(paiseToRupees(tx.amount_paise))}
                         </div>
                         {canRecord && tx.type !== 'opening' && tx.type !== 'reversal' && !tx.is_reversed && reversingId !== tx.id && (
-                          <div className="mt-1.5 flex items-center justify-end gap-2">
+                          <div className="mt-2 flex items-center justify-end gap-2">
                             {onEditTxn && (
-                              <button type="button" onClick={() => onEditTxn(tx)} className="rounded-md border border-line bg-surface px-2 py-0.5 text-[11px] font-bold text-primary hover:bg-soft">
-                                {t(['बदलें', 'Edit'])}
+                              <button type="button" onClick={() => onEditTxn(tx)} className="inline-flex min-h-10 items-center gap-1 rounded-xl border border-line bg-surface px-3.5 text-xs font-extrabold text-primary shadow-sm hover:bg-soft active:scale-95">
+                                <EditIcon />{t(['बदलें', 'Edit'])}
                               </button>
                             )}
-                            <button type="button" onClick={() => { setReversingId(tx.id); setReason('') }} className="text-[11px] font-bold text-due underline">
+                            <button type="button" onClick={() => { setReversingId(tx.id); setReason('') }} className="inline-flex min-h-10 items-center rounded-xl border border-due/40 bg-[#ffefed] px-3.5 text-xs font-extrabold text-due shadow-sm hover:bg-[#ffe1de] active:scale-95">
                               {t(['उलटें', 'Reverse'])}
                             </button>
                           </div>
@@ -792,13 +792,13 @@ export function PaisaSection({
                             <button type="button" onClick={() => setReversingId(null)} className="h-8 rounded-lg border border-line px-2 text-xs">✕</button>
                           </div>
                         ) : (
-                          <div className="inline-flex items-center gap-1.5">
+                          <div className="inline-flex items-center gap-2">
                             {onEditTxn && (
-                              <button type="button" onClick={() => onEditTxn(tx)} className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-bold text-primary hover:bg-soft">
+                              <button type="button" onClick={() => onEditTxn(tx)} className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-line bg-surface px-3 text-xs font-extrabold text-primary hover:bg-soft active:scale-95">
                                 <EditIcon />{t(['बदलें', 'Edit'])}
                               </button>
                             )}
-                            <button type="button" onClick={() => { setReversingId(tx.id); setReason('') }} className="rounded-lg border border-line px-2.5 py-1 text-xs font-bold text-due hover:bg-[#ffefed]">
+                            <button type="button" onClick={() => { setReversingId(tx.id); setReason('') }} className="inline-flex min-h-9 items-center rounded-xl border border-due/40 bg-[#ffefed] px-3 text-xs font-extrabold text-due hover:bg-[#ffe1de] active:scale-95">
                               {t(['उलटें', 'Reverse'])}
                             </button>
                           </div>
@@ -1472,6 +1472,24 @@ export function MoreSection({
         </form>
         {pwdMsg && <p className="text-xs font-bold text-primary">{pwdMsg}</p>}
       </section>
+
+      {/* Hindi Step-by-Step Visual Guide */}
+      <a
+        href="/guide/"
+        className={`${card} flex min-h-14 items-center justify-between gap-3 border-2 border-navy/15 bg-soft/60 px-4 py-3 text-primary transition hover:border-navy hover:bg-soft`}
+      >
+        <div className="min-w-0">
+          <div className="text-sm font-extrabold text-primary">
+            {t(['ऐप गाइड (हिंदी में, फोटो सहित)', 'App Guide (Hindi, Step-by-Step)'])}
+          </div>
+          <div className="text-xs text-muted">
+            {t(['अध्याय 1–5: हर बटन कैसे काम करता है देखें', 'Chapters 1–5 with screenshots & animations'])}
+          </div>
+        </div>
+        <span className="shrink-0 rounded-full bg-navy px-3 py-1 text-xs font-bold text-white">
+          {t(['खोलें →', 'Open →'])}
+        </span>
+      </a>
 
       {/* MO-1: Sign Out cleanly at the bottom */}
       <div className="pt-2">

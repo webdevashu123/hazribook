@@ -57,6 +57,24 @@
   html {
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    max-width: 100%;
+    overflow-x: clip;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    touch-action: manipulation;
+  }
+
+  body,
+  #root {
+    max-width: 100%;
+    overflow-x: clip;
+    min-height: 100dvh;
+  }
+
+  img,
+  svg,
+  video {
+    max-width: 100%;
   }
 
   :where(a, button, input, select, textarea, summary, [role='button'], [role='tab']):focus-visible {

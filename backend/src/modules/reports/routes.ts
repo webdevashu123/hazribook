@@ -104,10 +104,12 @@ async function fetchWorkerStatementData(
       [orgId, worker.id, b.period_start, b.period_end]
     );
     const txns = await tx.query(
-      `select id, txn_date::text as txn_date, type, direction, amount_paise, mode, note
-       from transactions
-       where org_id = $1 and worker_id = $2 and txn_date between $3::date and $4::date and deleted_at is null
-       order by txn_date asc, created_at asc`,
+      `select t.id, t.txn_date::text as txn_date, t.type, t.direction, t.amount_paise, t.mode, t.note
+       from transactions t
+       where t.org_id = $1 and t.worker_id = $2 and t.txn_date between $3::date and $4::date and t.deleted_at is null
+         and t.type <> 'reversal'
+         and not exists (select 1 from transactions rv where rv.reverses_txn_id = t.id and rv.deleted_at is null)
+       order by t.txn_date asc, t.created_at asc`,
       [orgId, worker.id, b.period_start, b.period_end]
     );
 
@@ -240,9 +242,10 @@ router.get('/sites/:id/overview', async (req, res, next) => {
       );
 
       const paidMonthRes = await tx.query<{ s: string }>(
-        `select coalesce(sum(amount_paise), 0)::bigint as s from transactions
-         where org_id = $1 and site_id = $2 and type in ('payment', 'advance') and direction = 'debit'
-           and txn_date between $3::date and $4::date and deleted_at is null`,
+        `select coalesce(sum(t.amount_paise), 0)::bigint as s from transactions t
+         where t.org_id = $1 and t.site_id = $2 and t.type in ('payment', 'advance') and t.direction = 'debit'
+           and t.txn_date between $3::date and $4::date and t.deleted_at is null
+           and not exists (select 1 from transactions rv where rv.reverses_txn_id = t.id and rv.deleted_at is null)`,
         [req.auth!.orgId, siteId, monthStart, dateStr]
       );
 
@@ -318,9 +321,10 @@ router.get('/dashboard/summary', async (req, res, next) => {
       );
 
       const advMonth = await tx.query<{ s: string }>(
-        `select coalesce(sum(amount_paise), 0)::bigint as s from transactions
-         where org_id = $1 and type = 'advance' and direction = 'debit'
-           and txn_date between $2::date and $3::date and deleted_at is null`,
+        `select coalesce(sum(t.amount_paise), 0)::bigint as s from transactions t
+         where t.org_id = $1 and t.type = 'advance' and t.direction = 'debit'
+           and t.txn_date between $2::date and $3::date and t.deleted_at is null
+           and not exists (select 1 from transactions rv where rv.reverses_txn_id = t.id and rv.deleted_at is null)`,
         [req.auth!.orgId, monthStart, dateStr]
       );
 
@@ -425,10 +429,12 @@ router.post(
           [req.auth!.orgId, worker.id, b.period_start, b.period_end]
         );
         const txns = await tx.query(
-          `select id, txn_date::text as txn_date, type, direction, amount_paise, mode, note
-           from transactions
-           where org_id = $1 and worker_id = $2 and txn_date between $3::date and $4::date and deleted_at is null
-           order by txn_date asc, created_at asc`,
+          `select t.id, t.txn_date::text as txn_date, t.type, t.direction, t.amount_paise, t.mode, t.note
+           from transactions t
+           where t.org_id = $1 and t.worker_id = $2 and t.txn_date between $3::date and $4::date and t.deleted_at is null
+             and t.type <> 'reversal'
+             and not exists (select 1 from transactions rv where rv.reverses_txn_id = t.id and rv.deleted_at is null)
+           order by t.txn_date asc, t.created_at asc`,
           [req.auth!.orgId, worker.id, b.period_start, b.period_end]
         );
 
@@ -770,6 +776,8 @@ router.post(
                   coalesce(sum(case when t.direction = 'credit' then t.amount_paise else -t.amount_paise end), 0)::bigint as txn_net_paise
            from transactions t
            where t.org_id = $1 and t.txn_date between $2::date and $3::date and t.deleted_at is null ${txnSiteFilter}
+             and t.type <> 'reversal'
+             and not exists (select 1 from transactions rv where rv.reverses_txn_id = t.id and rv.deleted_at is null)
            group by t.worker_id`,
           attParams
         );
@@ -806,7 +814,9 @@ router.post(
         const txnListRows = await tx.query(
           `select t.worker_id, t.type, t.direction, t.amount_paise
            from transactions t
-           where t.org_id = $1 and t.txn_date between $2::date and $3::date and t.deleted_at is null ${txnSiteFilter}`,
+           where t.org_id = $1 and t.txn_date between $2::date and $3::date and t.deleted_at is null ${txnSiteFilter}
+             and t.type <> 'reversal'
+             and not exists (select 1 from transactions rv where rv.reverses_txn_id = t.id and rv.deleted_at is null)`,
           attParams
         );
 
@@ -965,8 +975,10 @@ router.post(
         );
         const txnRes = await tx.query(
           `select to_char(txn_date, 'YYYY-MM') as ym, type, direction, amount_paise
-           from transactions
-           where org_id = $1 and txn_date between $2::date and $3::date and deleted_at is null ${siteFilterTxn}`,
+           from transactions t
+           where t.org_id = $1 and t.txn_date between $2::date and $3::date and t.deleted_at is null ${siteFilterTxn}
+             and t.type <> 'reversal'
+             and not exists (select 1 from transactions rv where rv.reverses_txn_id = t.id and rv.deleted_at is null)`,
           params
         );
 

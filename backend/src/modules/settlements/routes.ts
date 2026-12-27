@@ -106,8 +106,10 @@ async function computeSettlementPreview(
       [orgId, workerIds, periodStart, periodEnd]
     ),
     tx.query<{ worker_id: string; type: any; direction: any; amount_paise: string }>(
-      `select worker_id, type, direction, amount_paise from transactions
-       where org_id = $1 and worker_id = any($2::uuid[]) and txn_date between $3::date and $4::date and deleted_at is null`,
+      `select t.worker_id, t.type, t.direction, t.amount_paise from transactions t
+       where t.org_id = $1 and t.worker_id = any($2::uuid[]) and t.txn_date between $3::date and $4::date and t.deleted_at is null
+         and t.type <> 'reversal'
+         and not exists (select 1 from transactions rv where rv.reverses_txn_id = t.id and rv.deleted_at is null)`,
       [orgId, workerIds, periodStart, periodEnd]
     ),
   ]);

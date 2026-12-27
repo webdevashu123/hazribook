@@ -116,7 +116,7 @@ export default function PdfTemplates({
   }, [initialWorkerApiId, workers, selectedWorkerId])
 
   useEffect(() => {
-    const valid = txns?.filter(x => x.type !== 'opening' && x.type !== 'reversal') ?? []
+    const valid = txns?.filter(x => x.type !== 'opening' && x.type !== 'reversal' && !x.is_reversed) ?? []
     if ((!selectedTxnId || !valid.some(x => x.id === selectedTxnId)) && valid[0]?.id) {
       setSelectedTxnId(valid[0].id)
     }
@@ -1110,11 +1110,11 @@ export default function PdfTemplates({
 
               {/* Real Printable Payment Receipt */}
               <section className="space-y-3">
-                {txns && txns.some(x => x.type !== 'opening' && x.type !== 'reversal') && (
+                {txns && txns.some(x => x.type !== 'opening' && x.type !== 'reversal' && !x.is_reversed) && (
                   <label className="grid gap-1 text-xs font-bold text-primary print:hidden">
                     {t(['रसीद के लिए लेनदेन चुनें', 'Pick payment for receipt'])}
                     <select value={selectedTxnId} onChange={e => setSelectedTxnId(e.target.value)} className="min-h-11 text-sm">
-                      {txns.filter(x => x.type !== 'opening' && x.type !== 'reversal').map(tx => (
+                      {txns.filter(x => x.type !== 'opening' && x.type !== 'reversal' && !x.is_reversed).map(tx => (
                         <option key={tx.id} value={tx.id}>
                           {formatDateDMY(tx.txn_date)} · {tx.worker_name} · {tx.type} · {money(paiseToRupees(tx.amount_paise))}
                         </option>
