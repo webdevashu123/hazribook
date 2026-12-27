@@ -129,13 +129,23 @@ export default function App() {
   // Dialog states
   const [editingIdx, setEditingIdx] = useState<number | null>(null)
   const [draftMark, setDraftMark] = useState<Hazri | null>(null)
-  const [payWorkerIdx, setPayWorkerIdx] = useState(0)
+  const [payWorkerIdx, setPayWorkerIdx] = useState<number | null>(null)
   const [amount, setAmount] = useState('')
   const [transaction, setTransaction] = useState<'payment' | 'advance' | 'deduction' | 'bonus'>('payment')
   const [payMode, setPayMode] = useState<'cash' | 'upi' | 'bank'>('cash')
   const [payDate, setPayDate] = useState(() => todayIST())
   const [payWorkerSearch, setPayWorkerSearch] = useState('')
   const [payNote, setPayNote] = useState('')
+  const [pickerTarget, setPickerTarget] = useState<'cash' | 'edit'>('cash')
+  const [editingTxn, setEditingTxn] = useState<ApiTxn | null>(null)
+  const [editTxnWorkerIdx, setEditTxnWorkerIdx] = useState<number | null>(null)
+  const [editTxnType, setEditTxnType] = useState<'payment' | 'advance' | 'deduction' | 'bonus'>('payment')
+  const [editTxnAmount, setEditTxnAmount] = useState('')
+  const [editTxnDate, setEditTxnDate] = useState(() => todayIST())
+  const [editTxnMode, setEditTxnMode] = useState<'cash' | 'upi' | 'bank'>('cash')
+  const [editTxnNote, setEditTxnNote] = useState('')
+  const [editTxnReason, setEditTxnReason] = useState('')
+  const [savingEditTxn, setSavingEditTxn] = useState(false)
   const [workerFormKey, setWorkerFormKey] = useState(0)
   const [workerCategory, setWorkerCategory] = useState<'labour' | 'skilled' | 'staff'>('labour')
   const [openingBaaki, setOpeningBaaki] = useState('')
@@ -152,6 +162,7 @@ export default function App() {
 
   const hazriDialog = useRef<HTMLDialogElement>(null)
   const cashDialog = useRef<HTMLDialogElement>(null)
+  const editTxnDialog = useRef<HTMLDialogElement>(null)
   const workerPickerDialog = useRef<HTMLDialogElement>(null)
   const workerDialog = useRef<HTMLDialogElement>(null)
   const editWorkerDialog = useRef<HTMLDialogElement>(null)
@@ -536,7 +547,7 @@ export default function App() {
 
   const saveCash = async () => {
     const val = Number(amount)
-    const w = workers[payWorkerIdx]
+    const w = payWorkerIdx !== null ? workers[payWorkerIdx] : null
     if (!w || val <= 0) return
     setSavingCash(true)
     try {
@@ -556,12 +567,58 @@ export default function App() {
       cashDialog.current?.close()
       setAmount('')
       setPayNote('')
+      setPayWorkerIdx(null)
       showToast(en ? `Recorded ${money(val)} for ${t(w.name)}` : `${t(w.name)} — ${money(val)} दर्ज हुआ`)
       if (activeSiteId) await loadSiteData(activeSiteId, day)
     } catch (err: any) {
       showToast(err?.message ?? 'Failed to record payment', 'err')
     } finally {
       setSavingCash(false)
+    }
+  }
+
+  const openEditTxn = (txn: ApiTxn) => {
+    if (txn.type === 'opening' || txn.type === 'reversal') return
+    const idx = workers.findIndex(w => w.apiId === txn.worker_id)
+    setEditingTxn(txn)
+    setEditTxnWorkerIdx(idx >= 0 ? idx : null)
+    setEditTxnType(txn.type)
+    setEditTxnAmount(String(paiseToRupees(txn.amount_paise)))
+    setEditTxnDate(txn.txn_date)
+    setEditTxnMode(txn.mode === 'upi' || txn.mode === 'bank' ? txn.mode : 'cash')
+    setEditTxnNote(txn.note ?? '')
+    setEditTxnReason('')
+    editTxnDialog.current?.showModal()
+  }
+
+  const saveEditTxn = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!editingTxn) return
+    const w = editTxnWorkerIdx !== null ? workers[editTxnWorkerIdx] : null
+    const val = Number(editTxnAmount)
+    if (!w || !Number.isFinite(val) || val <= 0) return
+    setSavingEditTxn(true)
+    try {
+      await apiFetch(`/transactions/${editingTxn.id}`, {
+        method: 'PATCH',
+        body: {
+          worker_id: w.apiId,
+          txn_date: editTxnDate,
+          type: editTxnType,
+          amount_paise: rupeesToPaise(val),
+          mode: editTxnMode,
+          note: editTxnNote.trim() || null,
+          reason: editTxnReason.trim() || undefined,
+        },
+      })
+      editTxnDialog.current?.close()
+      setEditingTxn(null)
+      showToast(en ? `Updated entry for ${t(w.name)} (${money(val)})` : `${t(w.name)} — ${money(val)} की एंट्री सुधर गई`)
+      if (activeSiteId) await loadSiteData(activeSiteId, day)
+    } catch (err: any) {
+      showToast(err?.message ?? (en ? 'Failed to update entry' : 'एंट्री बदलने में दिक्कत आई'), 'err')
+    } finally {
+      setSavingEditTxn(false)
     }
   }
 
@@ -876,7 +933,7 @@ export default function App() {
               sync={syncState}
               onRetry={() => activeSiteId && void loadSiteData(activeSiteId, day)}
               onMarkHazri={() => switchView('attendance')}
-              onPay={idx => { setPayWorkerIdx(idx ?? 0); setAmount(''); setTransaction('payment'); cashDialog.current?.showModal() }}
+              onPay={idx => { setPayWorkerIdx(idx ?? null); setAmount(''); setTransaction('payment'); setPayNote(''); setPayDate(todayIST()); cashDialog.current?.showModal() }}
               onAddWorker={() => { setWorkerFormKey(k => k + 1); workerDialog.current?.showModal() }}
               onOpenReports={() => { setReportInitialTab(undefined); switchView('reports') }}
               onOpenWork={() => switchView('work')}
@@ -936,7 +993,8 @@ export default function App() {
               txns={txns}
               loading={!siteDataReady || dataLoading}
               canRecord={session.permissions.canRecordMoney}
-              onOpenKeypad={idx => { setPayWorkerIdx(idx); setAmount(''); setTransaction('payment'); cashDialog.current?.showModal() }}
+              onOpenKeypad={idx => { setPayWorkerIdx(idx); setAmount(''); setTransaction('payment'); setPayNote(''); setPayDate(todayIST()); cashDialog.current?.showModal() }}
+              onEditTxn={openEditTxn}
               onReverse={reverseTxn}
             />
           ) : view === 'settlement' ? (
@@ -1127,10 +1185,10 @@ export default function App() {
         {/* Clean single-row Worker Select trigger (opens dedicated Searchable Picker popup!) */}
         <button
           type="button"
-          onClick={() => { setPayWorkerSearch(''); workerPickerDialog.current?.showModal() }}
+          onClick={() => { setPickerTarget('cash'); setPayWorkerSearch(''); workerPickerDialog.current?.showModal() }}
           className="flex min-h-14 w-full items-center justify-between gap-2.5 rounded-xl border-[1.5px] border-line bg-paper px-3 py-2 text-left transition hover:border-navy hover:bg-soft"
         >
-          {workers[payWorkerIdx] ? (
+          {payWorkerIdx !== null && workers[payWorkerIdx] ? (
             <div className="flex min-w-0 flex-1 items-center gap-2.5">
               <Avatar initials={workers[payWorkerIdx].initials} role={workers[payWorkerIdx].role} />
               <div className="min-w-0 flex-1">
@@ -1147,7 +1205,13 @@ export default function App() {
               </div>
             </div>
           ) : (
-            <span className="text-sm font-semibold text-muted">{t(['मज़दूर चुनें…', 'Select worker…'])}</span>
+            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+              <span className="grid size-10 shrink-0 place-items-center rounded-full border border-dashed border-muted/60 bg-surface text-base font-bold text-muted">?</span>
+              <div className="min-w-0">
+                <div className="text-sm font-extrabold text-primary">{t(['मज़दूर चुनें', 'Select worker'])}</div>
+                <div className="text-xs text-muted">{t(['सूची खोलने के लिए टैप करें', 'Tap to search & choose'])}</div>
+              </div>
+            </div>
           )}
           <Icon name="down" size={18} />
         </button>
@@ -1193,17 +1257,122 @@ export default function App() {
 
         <input className={`${field} !min-h-10 text-sm`} placeholder={t(['नोट (वैकल्पिक)', 'Note (optional)'])} value={payNote} onChange={e => setPayNote(e.target.value)} />
         <Keypad value={amount} onChange={setAmount} en={en} />
-        {Number(amount) > 0 && workers[payWorkerIdx] && (
+        {Number(amount) > 0 && payWorkerIdx !== null && workers[payWorkerIdx] && (
           <div className="flex items-center justify-between rounded-xl bg-paper px-3 py-2 text-sm font-bold">
             <span className="text-muted">{t(['इसके बाद नया बाकी:', 'New balance:'])}</span>
             <span className="tabular-nums text-primary">{money(workers[payWorkerIdx].balance + (transaction === 'bonus' ? Number(amount) : -Number(amount)))}</span>
           </div>
         )}
         {savingCash && <PaisaCoinLoader en={en} label={['रकम सेव हो रही है…', 'Recording payment…']} />}
-        <Action onClick={() => void saveCash()} disabled={savingCash || Number(amount) <= 0 || !workers[payWorkerIdx]}>
+        <Action onClick={() => void saveCash()} disabled={savingCash || Number(amount) <= 0 || payWorkerIdx === null || !workers[payWorkerIdx]}>
           {savingCash && <ActionSpinner />}
-          {t(savingCash ? ['सेव हो रहा है…', 'Saving…'] : ['रकम सेव करें', 'Save amount'])}
+          {t(savingCash ? ['सेव हो रहा है…', 'Saving…'] : payWorkerIdx === null ? ['पहले मज़दूर चुनें', 'Select worker first'] : ['रकम सेव करें', 'Save amount'])}
         </Action>
+      </dialog>
+
+      {/* Edit Transaction Dialog (Append-only: reverses old entry & creates corrected entry atomically) */}
+      <dialog ref={editTxnDialog} onClose={() => setEditingTxn(null)} className={`${card} fixed inset-x-0 bottom-0 mx-auto max-h-[90vh] w-full max-w-md space-y-3 overflow-auto rounded-b-none p-4 text-ink backdrop:bg-[#0b1a2c]/60 sm:inset-y-0 sm:m-auto sm:w-[calc(100%-2rem)] sm:rounded-xl`}>
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h2 className="text-xl font-extrabold text-primary">{t(['एंट्री बदलें', 'Edit transaction'])}</h2>
+            <p className="text-xs text-muted">{t(['पुरानी एंट्री सुरक्षित उलट जाएगी और सही एंट्री जुड़ जाएगी', 'Old entry is safely reversed & replaced atomically'])}</p>
+          </div>
+          <button type="button" className={iconButton} onClick={() => editTxnDialog.current?.close()} aria-label={t(['बंद करें', 'Close'])}><Icon name="x" /></button>
+        </div>
+        {editingTxn && (
+          <form onSubmit={e => void saveEditTxn(e)} className="space-y-3">
+            {/* Worker selector reusing dedicated searchable worker picker */}
+            <div className="space-y-1">
+              <div className="text-xs font-semibold text-muted">{t(['मज़दूर', 'Worker'])}</div>
+              <button
+                type="button"
+                onClick={() => { setPickerTarget('edit'); setPayWorkerSearch(''); workerPickerDialog.current?.showModal() }}
+                className="flex min-h-14 w-full items-center justify-between gap-2.5 rounded-xl border-[1.5px] border-line bg-paper px-3 py-2 text-left transition hover:border-navy hover:bg-soft"
+              >
+                {editTxnWorkerIdx !== null && workers[editTxnWorkerIdx] ? (
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                    <Avatar initials={workers[editTxnWorkerIdx].initials} role={workers[editTxnWorkerIdx].role} />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm font-extrabold text-ink">{t(workers[editTxnWorkerIdx].name)}</div>
+                      <div className="truncate text-xs text-muted">{t(roles[workers[editTxnWorkerIdx].role])}</div>
+                    </div>
+                  </div>
+                ) : (
+                  <span className="text-sm font-bold text-primary">{t(['मज़दूर चुनें…', 'Select worker…'])}</span>
+                )}
+                <Icon name="down" size={18} />
+              </button>
+            </div>
+
+            <div role="group" className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+              {(['payment', 'advance', 'deduction', 'bonus'] as const).map(mode => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setEditTxnType(mode)}
+                  aria-pressed={editTxnType === mode}
+                  className={`min-h-10 rounded-xl border px-2 text-xs font-extrabold transition ${
+                    mode === editTxnType ? 'border-navy bg-navy text-white' : 'border-line bg-surface text-primary hover:bg-soft'
+                  }`}
+                >
+                  {t(mode === 'payment' ? ['भुगतान', 'Payment'] : mode === 'advance' ? ['पेशगी', 'Advance'] : mode === 'deduction' ? ['कटौती', 'Deduction'] : ['बोनस', 'Bonus'])}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <label className="grid gap-1 text-xs font-semibold">
+                {t(['रकम (₹)', 'Amount (₹)'])}
+                <input
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  required
+                  className={field}
+                  value={editTxnAmount}
+                  onChange={e => setEditTxnAmount(e.target.value)}
+                />
+              </label>
+              <label className="grid gap-1 text-xs font-semibold">
+                {t(['तारीख', 'Date'])}
+                <input
+                  type="date"
+                  required
+                  className={field}
+                  value={editTxnDate}
+                  onChange={e => e.target.value && setEditTxnDate(e.target.value)}
+                />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1 rounded-xl bg-soft p-1">
+              {(['cash', 'upi', 'bank'] as const).map(m => (
+                <button key={m} type="button" onClick={() => setEditTxnMode(m)} className={`min-h-9 rounded-lg text-xs font-extrabold uppercase transition ${editTxnMode === m ? 'bg-navy text-white shadow-sm' : 'text-primary hover:bg-surface/60'}`}>
+                  {m}
+                </button>
+              ))}
+            </div>
+
+            <label className="grid gap-1 text-xs font-semibold">
+              {t(['नोट (वैकल्पिक)', 'Note (optional)'])}
+              <input className={field} value={editTxnNote} onChange={e => setEditTxnNote(e.target.value)} placeholder={t(['विवरण लिखें…', 'Add details…'])} />
+            </label>
+
+            <label className="grid gap-1 text-xs font-semibold">
+              {t(['बदलने का कारण (ऑडिट के लिए)', 'Reason for edit (audit log)'])}
+              <input className={field} value={editTxnReason} onChange={e => setEditTxnReason(e.target.value)} placeholder={t(['जैसे: गलत आदमी / रकम सुधार', 'e.g. Wrong worker / amount fix'])} />
+            </label>
+
+            <div className="rounded-xl bg-paper px-3 py-2 text-xs text-muted">
+              <strong className="text-primary">{t(['पुरानी एंट्री:', 'Original:'])}</strong> {editingTxn.worker_name} · {money(paiseToRupees(editingTxn.amount_paise))} · {editingTxn.type} ({editingTxn.txn_date})
+            </div>
+
+            <Action type="submit" disabled={savingEditTxn || editTxnWorkerIdx === null || !workers[editTxnWorkerIdx] || !(Number(editTxnAmount) > 0)}>
+              {savingEditTxn && <ActionSpinner />}
+              {t(savingEditTxn ? ['सेव हो रहा है…', 'Saving…'] : ['सुधार सेव करें', 'Save correction'])}
+            </Action>
+          </form>
+        )}
       </dialog>
 
       {/* Dedicated Clean Searchable Worker Picker Popup */}
@@ -1235,12 +1404,16 @@ export default function App() {
               return !q || [...w.name, ...roles[w.role], w.mobile ?? ''].some(s => s.toLowerCase().includes(q))
             })
             .map(w => {
-              const selected = payWorkerIdx === w.id
+              const selected = (pickerTarget === 'edit' ? editTxnWorkerIdx : payWorkerIdx) === w.id
               return (
                 <button
                   key={w.apiId}
                   type="button"
-                  onClick={() => { setPayWorkerIdx(w.id); workerPickerDialog.current?.close() }}
+                  onClick={() => {
+                    if (pickerTarget === 'edit') setEditTxnWorkerIdx(w.id)
+                    else setPayWorkerIdx(w.id)
+                    workerPickerDialog.current?.close()
+                  }}
                   className={`flex min-h-16 w-full items-center gap-3 px-4 py-3 text-left transition ${selected ? 'bg-soft' : 'hover:bg-paper'}`}
                 >
                   <Avatar initials={w.initials} role={w.role} />

@@ -33,6 +33,17 @@ const reverseSchema = z.object({
   reason: z.string().trim().min(1, 'Reason is required for reversal').max(300),
 });
 
+const editTxnSchema = z.object({
+  worker_id: z.string().uuid().optional(),
+  site_id: z.string().uuid().nullable().optional(),
+  txn_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  type: z.enum(['advance', 'payment', 'deduction', 'bonus']).optional(),
+  amount_paise: z.number().int().positive().optional(),
+  mode: z.enum(['cash', 'upi', 'bank', 'cheque', 'other']).nullable().optional(),
+  note: z.string().max(400).nullable().optional(),
+  reason: z.string().trim().max(300).optional(),
+});
+
 /** GET /api/v1/transactions?worker=&type=&from=&to= */
 router.get(
   '/transactions',
@@ -274,6 +285,211 @@ router.post(
         return { reversal: row, balance_paise: Number(balRes.rows[0]?.balance_paise ?? 0) };
       });
       res.status(201).json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * PATCH /api/v1/transactions/:id
+ * Append-only edit: atomically inserts a reversal for the original transaction
+ * and a new corrected transaction inside one DB transaction.
+ * Supports fixing wrong worker, wrong amount, wrong type, wrong mode, wrong date, or note.
+ */
+router.patch(
+  '/transactions/:id',
+  requirePermission('canRecordMoney'),
+  validateBody(editTxnSchema),
+  async (req, res, next) => {
+    try {
+      const b = req.body as z.infer<typeof editTxnSchema>;
+      const result = await withOrgTransaction(req.auth!.orgId, async (tx) => {
+        const curRes = await tx.query(
+          `select * from transactions where id = $1 and org_id = $2 and deleted_at is null`,
+          [req.params.id, req.auth!.orgId]
+        );
+        const orig = curRes.rows[0];
+        if (!orig) throw AppError.notFound('TXN_NOT_FOUND', 'Transaction not found');
+        if (orig.type === 'reversal') {
+          throw AppError.unprocessable('CANNOT_EDIT_REVERSAL', 'Reversal entries cannot be edited.');
+        }
+        if (orig.type === 'opening') {
+          throw AppError.unprocessable(
+            'CANNOT_EDIT_OPENING',
+            'Opening balance entries cannot be edited. Add an adjustment entry instead.'
+          );
+        }
+
+        const already = await tx.query(
+          `select 1 from transactions where reverses_txn_id = $1 and deleted_at is null`,
+          [orig.id]
+        );
+        if (already.rows.length > 0) {
+          throw AppError.conflict('ALREADY_REVERSED', 'This transaction has already been reversed or edited.');
+        }
+
+        const origDate = toISODateString(orig.txn_date);
+        const newWorkerId = b.worker_id ?? orig.worker_id;
+        const newSiteId = b.site_id !== undefined ? b.site_id : orig.site_id;
+        const newDate = b.txn_date ?? origDate;
+        const newType = (b.type ?? orig.type) as 'advance' | 'payment' | 'deduction' | 'bonus';
+        const newDirection = getDefaultTxnDirection(newType);
+        const newAmountPaise = b.amount_paise ?? Number(orig.amount_paise);
+        const newMode = b.mode !== undefined ? b.mode : orig.mode;
+        const newNote = b.note !== undefined ? (b.note?.trim() || null) : orig.note;
+
+        if (newWorkerId !== orig.worker_id) {
+          const wRes = await tx.query<{ id: string }>(
+            `select id from workers where id = $1 and org_id = $2 and deleted_at is null`,
+            [newWorkerId, req.auth!.orgId]
+          );
+          if (!wRes.rows[0]) throw AppError.notFound('WORKER_NOT_FOUND', 'Target worker not found');
+        }
+
+        const origLocked = await findClosedSettlementForDate(tx, req.auth!.orgId, origDate);
+        const newLocked = newDate !== origDate
+          ? await findClosedSettlementForDate(tx, req.auth!.orgId, newDate)
+          : origLocked;
+        if ((origLocked || newLocked) && !req.auth!.permissions.canEditLockedEntries) {
+          throw AppError.conflict(
+            'PERIOD_LOCKED',
+            'Cannot edit a transaction inside a closed settlement.'
+          );
+        }
+
+        const nothingChanged =
+          newWorkerId === orig.worker_id &&
+          newSiteId === orig.site_id &&
+          newDate === origDate &&
+          newType === orig.type &&
+          newAmountPaise === Number(orig.amount_paise) &&
+          newMode === orig.mode &&
+          (newNote ?? null) === (orig.note ?? null);
+
+        if (nothingChanged) {
+          const balRes = await tx.query<{ balance_paise: string }>(
+            `select balance_paise from worker_balance where worker_id = $1 and org_id = $2`,
+            [orig.worker_id, req.auth!.orgId]
+          );
+          return {
+            reversal: null,
+            transaction: {
+              ...orig,
+              txn_date: origDate,
+              amount_paise: Number(orig.amount_paise),
+            },
+            balance_after_paise: Number(balRes.rows[0]?.balance_paise ?? 0),
+            unchanged: true,
+          };
+        }
+
+        const flipDir = orig.direction === 'credit' ? 'debit' : 'credit';
+        const reasonText = b.reason?.trim() || 'Corrected entry';
+        const revNote = `Reversal (Edit): ${reasonText}`.slice(0, 400);
+        const revId = newId();
+        const revRes = await tx.query(
+          `insert into transactions (
+             id, org_id, worker_id, site_id, txn_date, type, direction,
+             amount_paise, mode, note, reverses_txn_id, created_by, updated_by
+           ) values ($1, $2, $3, $4, $5::date, 'reversal', $6, $7, $8, $9, $10, $11, $11)
+           returning id, worker_id, site_id, txn_date::text as txn_date, type, direction,
+                     amount_paise, mode, note, reverses_txn_id, created_by, rev, created_at`,
+          [
+            revId,
+            req.auth!.orgId,
+            orig.worker_id,
+            orig.site_id,
+            origDate,
+            flipDir,
+            orig.amount_paise,
+            orig.mode,
+            revNote,
+            orig.id,
+            req.auth!.userId,
+          ]
+        );
+        const revRow = { ...revRes.rows[0], amount_paise: Number(revRes.rows[0].amount_paise) };
+
+        const newTxnId = newId();
+        const newRes = await tx.query(
+          `insert into transactions (
+             id, org_id, worker_id, site_id, txn_date, type, direction,
+             amount_paise, mode, note, created_by, updated_by
+           ) values ($1, $2, $3, $4, $5::date, $6::txn_type, $7, $8, $9, $10, $11, $11)
+           returning id, worker_id, site_id, txn_date::text as txn_date, type, direction,
+                     amount_paise, mode, note, reverses_txn_id, created_by, rev, created_at`,
+          [
+            newTxnId,
+            req.auth!.orgId,
+            newWorkerId,
+            newSiteId,
+            newDate,
+            newType,
+            newDirection,
+            newAmountPaise,
+            newMode,
+            newNote,
+            req.auth!.userId,
+          ]
+        );
+        const newRow = { ...newRes.rows[0], amount_paise: Number(newRes.rows[0].amount_paise) };
+
+        await recordChangeLog(tx, {
+          orgId: req.auth!.orgId,
+          entity: 'transaction',
+          entityId: revId,
+          action: 'upsert',
+          rev: 1,
+          data: revRow,
+        });
+        await recordChangeLog(tx, {
+          orgId: req.auth!.orgId,
+          entity: 'transaction',
+          entityId: newTxnId,
+          action: 'upsert',
+          rev: 1,
+          data: newRow,
+        });
+        await recordAuditLog(tx, {
+          orgId: req.auth!.orgId,
+          actorUserId: req.auth!.userId,
+          entity: 'transaction',
+          entityId: orig.id,
+          action: 'update',
+          reason: reasonText,
+          oldValue: {
+            id: orig.id,
+            worker_id: orig.worker_id,
+            txn_date: origDate,
+            type: orig.type,
+            direction: orig.direction,
+            amount_paise: Number(orig.amount_paise),
+            mode: orig.mode,
+            note: orig.note,
+          },
+          newValue: newRow,
+        });
+
+        const newBalRes = await tx.query<{ balance_paise: string }>(
+          `select balance_paise from worker_balance where worker_id = $1 and org_id = $2`,
+          [newWorkerId, req.auth!.orgId]
+        );
+        const oldBalRes = newWorkerId !== orig.worker_id
+          ? await tx.query<{ balance_paise: string }>(
+              `select balance_paise from worker_balance where worker_id = $1 and org_id = $2`,
+              [orig.worker_id, req.auth!.orgId]
+            )
+          : newBalRes;
+
+        return {
+          reversal: revRow,
+          transaction: newRow,
+          balance_after_paise: Number(newBalRes.rows[0]?.balance_paise ?? 0),
+          old_worker_balance_paise: Number(oldBalRes.rows[0]?.balance_paise ?? 0),
+        };
+      });
+      res.status(200).json(result);
     } catch (err) {
       next(err);
     }

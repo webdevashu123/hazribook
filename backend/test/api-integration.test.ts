@@ -493,4 +493,88 @@ describe('HazriBook API v1 Integration (Real PostgreSQL via PGlite, NO OTP)', ()
     });
     assert.equal(loginNew.status, 200);
   });
+
+  it('edits a transaction atomically via reversal + corrected entry (PATCH /transactions/:id)', async () => {
+    const wA = await api(baseUrl, 'POST', '/api/v1/workers', {
+      token: ownerToken,
+      body: { name: 'Edit Worker A', phone: '9822200001', category: 'labour', rate_type: 'day', rate_paise: 50000, site_ids: [siteId] },
+    });
+    const wB = await api(baseUrl, 'POST', '/api/v1/workers', {
+      token: ownerToken,
+      body: { name: 'Edit Worker B', phone: '9822200002', category: 'labour', rate_type: 'day', rate_paise: 50000, site_ids: [siteId] },
+    });
+    assert.equal(wA.status, 201);
+    assert.equal(wB.status, 201);
+    const idA = wA.body.worker.id;
+    const idB = wB.body.worker.id;
+
+    // Record a mistaken ₹500 payment on Worker A
+    const created = await api(baseUrl, 'POST', '/api/v1/transactions', {
+      token: ownerToken,
+      body: {
+        worker_id: idA,
+        site_id: siteId,
+        txn_date: '2026-04-05',
+        type: 'payment',
+        amount_paise: 50000,
+        mode: 'cash',
+        note: 'Wrong person',
+      },
+    });
+    assert.equal(created.status, 201);
+    const origId = created.body.transaction.id;
+
+    // Move it to Worker B and fix amount to ₹750 via UPI
+    const edited = await api(baseUrl, 'PATCH', `/api/v1/transactions/${origId}`, {
+      token: ownerToken,
+      body: {
+        worker_id: idB,
+        amount_paise: 75000,
+        mode: 'upi',
+        note: 'Corrected to B',
+        reason: 'Entered on wrong worker',
+      },
+    });
+    assert.equal(edited.status, 200);
+    assert.ok(edited.body.reversal);
+    assert.equal(edited.body.reversal.type, 'reversal');
+    assert.equal(edited.body.reversal.reverses_txn_id, origId);
+    assert.equal(edited.body.transaction.worker_id, idB);
+    assert.equal(edited.body.transaction.amount_paise, 75000);
+    assert.equal(edited.body.transaction.mode, 'upi');
+    assert.equal(edited.body.old_worker_balance_paise, 0);
+    assert.equal(edited.body.balance_after_paise, -75000);
+
+    // Editing an already-reversed original transaction returns 409
+    const editAgain = await api(baseUrl, 'PATCH', `/api/v1/transactions/${origId}`, {
+      token: ownerToken,
+      body: { amount_paise: 10000 },
+    });
+    assert.equal(editAgain.status, 409);
+
+    // Editing a reversal entry returns 422
+    const editRev = await api(baseUrl, 'PATCH', `/api/v1/transactions/${edited.body.reversal.id}`, {
+      token: ownerToken,
+      body: { amount_paise: 10000 },
+    });
+    assert.equal(editRev.status, 422);
+
+    // Editing an opening entry returns 422
+    const opening = await api(baseUrl, 'POST', '/api/v1/transactions', {
+      token: ownerToken,
+      body: {
+        worker_id: idA,
+        site_id: siteId,
+        txn_date: '2026-04-01',
+        type: 'opening',
+        direction: 'credit',
+        amount_paise: 20000,
+      },
+    });
+    const editOpen = await api(baseUrl, 'PATCH', `/api/v1/transactions/${opening.body.transaction.id}`, {
+      token: ownerToken,
+      body: { amount_paise: 30000 },
+    });
+    assert.equal(editOpen.status, 422);
+  });
 });

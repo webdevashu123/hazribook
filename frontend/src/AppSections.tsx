@@ -61,6 +61,15 @@ function EditIcon() {
   )
 }
 
+function BackArrowIcon() {
+  return (
+    <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
+      <path d="M19 12H5" />
+      <path d="m12 19-7-7 7-7" />
+    </svg>
+  )
+}
+
 function ArchiveIcon() {
   return (
     <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-primary">
@@ -106,8 +115,19 @@ export function WorkersSection({
   const [balFilter, setBalFilter] = useState<'all' | 'due' | 'adv'>(initialBalFilter ?? 'all')
   const [sortBy, setSortBy] = useState<'name' | 'balance'>('name')
   const [selectedApiId, setSelectedApiId] = useState<string | null>(workers[0]?.apiId ?? null)
-  const [mobileProfileOpen, setMobileProfileOpen] = useState(false)
+  const mobileProfileDialog = useRef<HTMLDialogElement>(null)
   const t = (c: Copy) => copyAt(en, c)
+
+  const closeMobileProfile = () => {
+    if (mobileProfileDialog.current?.open) mobileProfileDialog.current.close()
+  }
+
+  const openWorkerProfile = (apiId: string) => {
+    setSelectedApiId(apiId)
+    if (typeof window !== 'undefined' && window.innerWidth < 1280) {
+      mobileProfileDialog.current?.showModal()
+    }
+  }
 
   useEffect(() => {
     if (initialBalFilter) setBalFilter(initialBalFilter)
@@ -197,7 +217,7 @@ export function WorkersSection({
                     {/* WK-1 & WK-2: Row tap opens profile; Balance ALWAYS visible right-aligned; ONLY Call + WA on row! */}
                     <button
                       type="button"
-                      onClick={() => { setSelectedApiId(w.apiId); setMobileProfileOpen(true) }}
+                      onClick={() => openWorkerProfile(w.apiId)}
                       className="flex min-h-12 min-w-0 flex-1 items-center gap-2.5 text-left"
                     >
                       <Avatar initials={w.initials} role={w.role} />
@@ -231,16 +251,13 @@ export function WorkersSection({
           </div>
 
           {activeWorker && (
-            <aside className={`${card} space-y-4 p-5 ${mobileProfileOpen ? 'block' : 'hidden xl:block'} xl:sticky xl:top-20`}>
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex min-w-0 items-center gap-3">
-                  <Avatar initials={activeWorker.initials} role={activeWorker.role} />
-                  <div className="min-w-0">
-                    <h2 className="truncate text-lg font-extrabold text-primary">{t(activeWorker.name)}</h2>
-                    <p className="text-xs text-muted">{t(roles[activeWorker.role])} · {activeWorker.mobile ?? '—'}</p>
-                  </div>
+            <aside className={`${card} hidden space-y-4 p-5 xl:block xl:sticky xl:top-20`}>
+              <div className="flex items-center gap-3">
+                <Avatar initials={activeWorker.initials} role={activeWorker.role} />
+                <div className="min-w-0">
+                  <h2 className="truncate text-lg font-extrabold text-primary">{t(activeWorker.name)}</h2>
+                  <p className="text-xs text-muted">{t(roles[activeWorker.role])} · {activeWorker.mobile ?? '—'}</p>
                 </div>
-                <button type="button" onClick={() => setMobileProfileOpen(false)} className="grid size-10 place-items-center rounded-lg text-muted hover:bg-soft xl:hidden">✕</button>
               </div>
               {canViewMoney && (
                 <div className={`rounded-xl p-4 text-center ${activeWorker.balance > 0 ? 'bg-[#ffefed] text-due' : activeWorker.balance < 0 ? 'bg-[#eaf5e9] text-credit' : 'bg-soft text-settled'}`}>
@@ -276,6 +293,135 @@ export function WorkersSection({
           )}
         </div>
       )}
+
+      {/* Mobile Worker Profile Popup (with top-left bilingual Back button) */}
+      <dialog
+        ref={mobileProfileDialog}
+        onClick={e => { if (e.target === mobileProfileDialog.current) closeMobileProfile() }}
+        className={`${card} fixed inset-x-0 bottom-0 mx-auto max-h-[88vh] w-full max-w-md flex-col overflow-hidden rounded-b-none rounded-t-2xl p-0 text-ink backdrop:bg-[#0b1a2c]/65 open:flex sm:inset-y-0 sm:m-auto sm:w-[calc(100%-2rem)] sm:rounded-2xl xl:hidden`}
+      >
+        <div className="flex items-center justify-between gap-2 border-b border-line bg-surface px-3.5 py-3">
+          <button
+            type="button"
+            onClick={closeMobileProfile}
+            aria-label="Back / वापस"
+            className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-line bg-paper px-3 text-primary transition hover:bg-soft active:scale-[0.98]"
+          >
+            <BackArrowIcon />
+            <span className="flex flex-col items-start leading-tight">
+              <span className="text-sm font-extrabold">{en ? 'Back' : 'वापस'}</span>
+              <span className="text-[10px] font-semibold text-muted">{en ? 'वापस' : 'Back'}</span>
+            </span>
+          </button>
+          <span className="text-xs font-bold text-muted">{en ? 'Profile · प्रोफ़ाइल' : 'प्रोफ़ाइल · Profile'}</span>
+          <button
+            type="button"
+            onClick={closeMobileProfile}
+            aria-label={t(['बंद करें', 'Close'])}
+            className="grid size-10 place-items-center rounded-xl text-muted hover:bg-soft hover:text-primary"
+          >
+            ✕
+          </button>
+        </div>
+
+        {activeWorker && (
+          <div className="flex-1 space-y-4 overflow-y-auto p-5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-3">
+                <Avatar initials={activeWorker.initials} role={activeWorker.role} />
+                <div className="min-w-0">
+                  <h2 className="truncate text-xl font-extrabold text-primary">{t(activeWorker.name)}</h2>
+                  <p className="text-xs text-muted">{t(roles[activeWorker.role])} · {activeWorker.mobile ?? '—'}</p>
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {activeWorker.mobile && <a href={`tel:${activeWorker.mobile}`} aria-label={`Call ${t(activeWorker.name)}`} className="grid size-10 place-items-center rounded-full bg-soft text-primary hover:bg-navy hover:text-white"><PhoneIcon /></a>}
+                {activeWorker.mobile && <a href={`https://wa.me/${activeWorker.mobile.replace(/\D/g, '')}`} target="_blank" rel="noreferrer" aria-label={`WhatsApp ${t(activeWorker.name)}`} className="grid size-10 place-items-center rounded-full bg-soft text-primary hover:bg-navy hover:text-white"><ChatIcon /></a>}
+              </div>
+            </div>
+
+            {canViewMoney && (
+              <div className={`rounded-2xl p-4 text-center ${activeWorker.balance > 0 ? 'bg-[#ffefed] text-due' : activeWorker.balance < 0 ? 'bg-[#eaf5e9] text-credit' : 'bg-soft text-settled'}`}>
+                <div className="text-xs font-bold uppercase tracking-wide">
+                  {activeWorker.balance > 0 ? (en ? 'Dena hai · देना है' : 'देना है · Dena hai') : activeWorker.balance < 0 ? (en ? 'Lena hai · लेना है' : 'लेना है · Lena hai') : (en ? 'Settled · चुकता' : 'चुकता · Settled')}
+                </div>
+                <div className="mt-0.5 text-[34px] leading-tight font-extrabold tabular-nums">{money(Math.abs(activeWorker.balance))}</div>
+              </div>
+            )}
+
+            <div className="space-y-2.5 rounded-xl bg-paper p-3.5 text-sm">
+              {canViewMoney && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-muted">{en ? 'Rate (दर)' : 'दर (Rate)'}</span>
+                  <strong className="tabular-nums">{money(activeWorker.rate)} / {activeWorker.monthly ? t(['माह', 'mo']) : t(['दिन', 'day'])}</strong>
+                </div>
+              )}
+              {(activeWorker.monthDays ?? 0) > 0 && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-muted">{en ? 'This month (इस महीने)' : 'इस महीने (This month)'}</span>
+                  <strong className="tabular-nums">{activeWorker.monthDays} {t(['दिन', 'days'])}</strong>
+                </div>
+              )}
+              <div className="flex justify-between gap-2">
+                <span className="text-muted">{en ? 'Site (साइट)' : 'साइट (Site)'}</span>
+                <strong>{siteName}</strong>
+              </div>
+              {activeWorker.idLast4 && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-muted">ID</span>
+                  <strong>••••{activeWorker.idLast4}</strong>
+                </div>
+              )}
+              {activeWorker.upiId && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-muted">UPI</span>
+                  <strong>{activeWorker.upiId}</strong>
+                </div>
+              )}
+              {activeWorker.notes && (
+                <div className="flex justify-between gap-3">
+                  <span className="text-muted">{en ? 'Role / Note (नोट)' : 'भूमिका / नोट (Note)'}</span>
+                  <strong className="text-right">{activeWorker.notes}</strong>
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              {canPay && (
+                <button
+                  type="button"
+                  onClick={() => { closeMobileProfile(); onPay(activeWorker.id) }}
+                  className="min-h-12 rounded-xl bg-safety px-3 text-sm font-extrabold text-[#1e1206] hover:bg-[#ffaa52]"
+                >
+                  {en ? 'Add Paisa · पैसा दें' : 'पैसा दें · Add Paisa'}
+                </button>
+              )}
+              <Action kind="secondary" onClick={() => { closeMobileProfile(); onOpenReport(activeWorker.apiId) }}>
+                <HomeIcon name="report" size={18} />PDF
+              </Action>
+            </div>
+
+            {canAdd && (
+              <div className="grid grid-cols-2 gap-2.5 border-t border-line pt-3">
+                <button
+                  type="button"
+                  onClick={() => { closeMobileProfile(); onEditWorker(activeWorker) }}
+                  className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-line bg-surface px-3 text-xs font-bold text-primary hover:bg-soft"
+                >
+                  <EditIcon /> {en ? 'Edit · बदलें' : 'बदलें · Edit'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { closeMobileProfile(); void onArchiveWorker(activeWorker.apiId, t(activeWorker.name)) }}
+                  className="min-h-11 rounded-xl border border-line px-3 text-xs font-bold text-due hover:bg-[#ffefed]"
+                >
+                  {en ? 'Archive · आर्काइव' : 'आर्काइव · Archive'}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </dialog>
     </div>
   )
 }
@@ -429,6 +575,7 @@ export function PaisaSection({
   loading,
   canRecord,
   onOpenKeypad,
+  onEditTxn,
   onReverse,
 }: {
   en: boolean
@@ -436,7 +583,8 @@ export function PaisaSection({
   txns: ApiTxn[]
   loading?: boolean
   canRecord: boolean
-  onOpenKeypad: (workerId: number) => void
+  onOpenKeypad: (workerId: number | null) => void
+  onEditTxn?: (txn: ApiTxn) => void
   onReverse: (txnId: string, reason: string) => Promise<void>
 }) {
   const [filter, setFilter] = useState<'all' | 'advance' | 'payment' | 'deduction' | 'bonus' | 'opening' | 'reversal'>('all')
@@ -493,7 +641,7 @@ export function PaisaSection({
           <p className="text-sm text-muted">{t(['पेशगी, भुगतान, कटौती और बोनस का पूरा हिसाब सुरक्षित रखें', 'Track advances, payments, deductions, and bonuses cleanly'])}</p>
         </div>
         {canRecord && (
-          <button type="button" onClick={() => onOpenKeypad(workers[0]?.id ?? 0)} className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-safety px-5 font-extrabold text-[#1e1206] hover:bg-[#ffaa52]">
+          <button type="button" onClick={() => onOpenKeypad(null)} className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-safety px-5 font-extrabold text-[#1e1206] hover:bg-[#ffaa52]">
             + {t(['पैसा दर्ज करें', 'Record Paisa'])}
           </button>
         )}
@@ -554,9 +702,16 @@ export function PaisaSection({
                         {isCredit ? '+' : '−'}{money(paiseToRupees(tx.amount_paise))}
                       </div>
                       {canRecord && tx.type !== 'opening' && tx.type !== 'reversal' && !tx.is_reversed && (
-                        <button type="button" onClick={() => { setReversingId(tx.id); setReason('') }} className="mt-1 text-[11px] font-bold text-due underline">
-                          {t(['उलटें', 'Reverse'])}
-                        </button>
+                        <div className="mt-1.5 flex items-center justify-end gap-2">
+                          {onEditTxn && (
+                            <button type="button" onClick={() => onEditTxn(tx)} className="rounded-md border border-line bg-surface px-2 py-0.5 text-[11px] font-bold text-primary hover:bg-soft">
+                              {t(['बदलें', 'Edit'])}
+                            </button>
+                          )}
+                          <button type="button" onClick={() => { setReversingId(tx.id); setReason('') }} className="text-[11px] font-bold text-due underline">
+                            {t(['उलटें', 'Reverse'])}
+                          </button>
+                        </div>
                       )}
                     </div>
                   </div>
@@ -600,9 +755,16 @@ export function PaisaSection({
                             <button type="button" onClick={() => setReversingId(null)} className="h-8 rounded-lg border border-line px-2 text-xs">✕</button>
                           </div>
                         ) : (
-                          <button type="button" onClick={() => { setReversingId(tx.id); setReason('') }} className="rounded-lg border border-line px-2.5 py-1 text-xs font-bold text-due hover:bg-[#ffefed]">
-                            {t(['उलटें', 'Reverse'])}
-                          </button>
+                          <div className="inline-flex items-center gap-1.5">
+                            {onEditTxn && (
+                              <button type="button" onClick={() => onEditTxn(tx)} className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-bold text-primary hover:bg-soft">
+                                <EditIcon />{t(['बदलें', 'Edit'])}
+                              </button>
+                            )}
+                            <button type="button" onClick={() => { setReversingId(tx.id); setReason('') }} className="rounded-lg border border-line px-2.5 py-1 text-xs font-bold text-due hover:bg-[#ffefed]">
+                              {t(['उलटें', 'Reverse'])}
+                            </button>
+                          </div>
                         )
                       )}
                     </td>
