@@ -455,101 +455,169 @@ export default function PdfTemplates({
                   </div>
                 </section>
 
-                {/* Earnings Breakdown + Work Done */}
-                <section className="grid gap-4 sm:grid-cols-2">
-                  <div>
-                    <h3 className="mb-1.5 text-xs font-extrabold text-navy uppercase">{t(['कमाई का ब्योरा', 'Earnings Breakdown'])}</h3>
-                    <table className="w-full border border-line text-xs tabular-nums">
-                      <tbody className="divide-y divide-line">
-                        {earningsBreakdown.length === 0 ? (
-                          <tr><td className="p-2.5 text-[#5b6470]">{t(['कोई हाज़री दर्ज नहीं', 'No attendance earnings'])}</td></tr>
-                        ) : earningsBreakdown.map((b, i) => (
-                          <tr key={i}>
-                            <td className="p-2">{b.count} × {t(b.label)}</td>
-                            <td className="p-2 text-right font-bold">{money(paiseToRupees(b.earned))}</td>
-                          </tr>
-                        ))}
-                        {(statement.totals?.pieceEarnedPaise ?? 0) > 0 && (
-                          <tr>
-                            <td className="p-2">{t(['काम (ठेका / पीस-रेट)', 'Piece-rate work'])}</td>
-                            <td className="p-2 text-right font-bold">{money(paiseToRupees(statement.totals.pieceEarnedPaise))}</td>
-                          </tr>
+                {/* Earnings Breakdown (+ Work Done only when present) */}
+                {(() => {
+                  const workDone: any[] = statement.work_done ?? []
+                  const hasPiece = (statement.totals?.pieceEarnedPaise ?? 0) > 0
+                  return (
+                    <section className={`grid gap-4 ${workDone.length > 0 ? 'sm:grid-cols-2' : 'grid-cols-1'}`}>
+                      <div>
+                        <h3 className="mb-1.5 text-xs font-extrabold text-navy uppercase">{t(['कमाई का ब्योरा', 'Earnings Breakdown'])}</h3>
+                        <table className="w-full border border-line text-xs tabular-nums">
+                          <tbody className="divide-y divide-line">
+                            {earningsBreakdown.length === 0 ? (
+                              <tr><td className="p-2.5 text-[#5b6470]">{t(['कोई हाज़री दर्ज नहीं', 'No attendance earnings'])}</td></tr>
+                            ) : earningsBreakdown.map((b, i) => (
+                              <tr key={i}>
+                                <td className="p-2">{b.count} × {t(b.label)}</td>
+                                <td className="p-2 text-right font-bold">{money(paiseToRupees(b.earned))}</td>
+                              </tr>
+                            ))}
+                            {hasPiece && (
+                              <tr>
+                                <td className="p-2">{t(['काम (ठेका / पीस-रेट)', 'Piece-rate work'])}</td>
+                                <td className="p-2 text-right font-bold">{money(paiseToRupees(statement.totals.pieceEarnedPaise))}</td>
+                              </tr>
+                            )}
+                            <tr className="bg-[#edf2f7] font-bold">
+                              <td className="p-2">{hasPiece ? t(['कुल कमाई (हाज़री + काम)', 'Total Earned (Hazri + Piece)']) : t(['कुल कमाई', 'Total Earned'])}</td>
+                              <td className="p-2 text-right">{money(paiseToRupees(statement.totals?.earnedPaise ?? 0))}</td>
+                            </tr>
+                            {(statement.totals?.bonusPaise ?? 0) > 0 && (
+                              <tr className="text-[#2e7d32]">
+                                <td className="p-2">{t(['बोनस', 'Bonus'])}</td>
+                                <td className="p-2 text-right font-bold">+{money(paiseToRupees(statement.totals.bonusPaise))}</td>
+                              </tr>
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      {workDone.length > 0 && (
+                        <div>
+                          <h3 className="mb-1.5 text-xs font-extrabold text-navy uppercase">{t(['किया गया काम', 'Work Log'])}</h3>
+                          <table className="w-full border border-line text-xs tabular-nums">
+                            <thead className="bg-[#f7f5f2]">
+                              <tr><th className="p-2 text-left">{t(['तारीख', 'Date'])}</th><th className="p-2 text-left">{t(['काम', 'Work'])}</th><th className="p-2 text-right">{t(['मात्रा', 'Qty'])}</th></tr>
+                            </thead>
+                            <tbody className="divide-y divide-line">
+                              {workDone.map((w: any, i: number) => (
+                                <tr key={i}>
+                                  <td className="p-2">{w.work_date}</td>
+                                  <td className="p-2">{w.work_type}</td>
+                                  <td className="p-2 text-right font-semibold">{w.quantity} {w.unit}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </section>
+                  )
+                })()}
+
+                {/* Payments & other entries (dynamic heading: only types actually present) */}
+                {(() => {
+                  const stTxns: any[] = statement.transactions ?? []
+                  const present = new Set(stTxns.map((x: any) => String(x.type)))
+                  const headingParts: string[] = []
+                  if (present.has('payment')) headingParts.push(t(['भुगतान', 'Payments']))
+                  if (present.has('advance')) headingParts.push(t(['पेशगी', 'Advances']))
+                  if (present.has('deduction')) headingParts.push(t(['कटौती', 'Deductions']))
+                  if (present.has('bonus')) headingParts.push(t(['बोनस', 'Bonus']))
+                  if (present.has('opening')) headingParts.push(t(['ओपनिंग', 'Opening']))
+                  if (present.has('reversal')) headingParts.push(t(['रिवर्सल', 'Reversals']))
+                  const heading = headingParts.length > 0 ? headingParts.join(' · ') : t(['भुगतान', 'Payments'])
+                  return (
+                    <section>
+                      <h3 className="mb-1.5 text-xs font-extrabold text-navy uppercase">{heading}</h3>
+                      <table className="w-full border border-line text-xs tabular-nums">
+                        <thead className="bg-[#f7f5f2]">
+                          <tr><th className="p-2 text-left">{t(['तारीख', 'Date'])}</th><th className="p-2 text-left">{t(['प्रकार', 'Type'])}</th><th className="p-2 text-left">{t(['माध्यम', 'Mode'])}</th><th className="p-2 text-left">{t(['नोट', 'Note'])}</th><th className="p-2 text-right">{t(['रकम', 'Amount'])}</th></tr>
+                        </thead>
+                        <tbody className="divide-y divide-line">
+                          {stTxns.length === 0 ? (
+                            <tr><td colSpan={5} className="p-3 text-center text-[#5b6470]">{t(['इस महीने कोई भुगतान दर्ज नहीं है।', 'No payments recorded in this month.'])}</td></tr>
+                          ) : stTxns.map((tx: any) => (
+                            <tr key={tx.id}>
+                              <td className="p-2">{tx.txn_date}</td>
+                              <td className="p-2 capitalize font-semibold">{tx.type}</td>
+                              <td className="p-2 uppercase">{tx.mode ?? '—'}</td>
+                              <td className="p-2 text-[#5b6470]">{tx.note ?? ''}</td>
+                              <td className={`p-2 text-right font-bold ${tx.direction === 'credit' ? 'text-[#2e7d32]' : 'text-[#c62828]'}`}>
+                                {tx.direction === 'credit' ? '+' : '−'}{money(paiseToRupees(tx.amount_paise))}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </section>
+                  )
+                })()}
+
+                {/* Closing Summary Box — ONLY show non-zero fields (no Opening/Bonus/Deduction/Advance clutter!) */}
+                {(() => {
+                  const totals = statement.totals ?? {}
+                  const opening = Number(totals.openingPaise ?? 0)
+                  const earned = Number(totals.earnedPaise ?? 0)
+                  const bonus = Number(totals.bonusPaise ?? 0)
+                  const advances = Number(totals.advancesPaise ?? 0)
+                  const payments = Number(totals.paymentsPaise ?? 0)
+                  const deductions = Number(totals.deductionsPaise ?? 0)
+
+                  const topItems: Array<{ label: string; value: string }> = []
+                  if (opening !== 0) {
+                    topItems.push({ label: t(['ओपनिंग', 'Opening']), value: money(paiseToRupees(opening)) })
+                  }
+                  topItems.push({ label: t(['कमाई', 'Earned']), value: money(paiseToRupees(earned)) })
+                  if (bonus !== 0) {
+                    topItems.push({ label: t(['बोनस', 'Bonus']), value: `${bonus > 0 ? '+' : '−'}${money(paiseToRupees(Math.abs(bonus)))}` })
+                  }
+
+                  const outItems: Array<{ label: string; value: string }> = []
+                  if (advances > 0) {
+                    outItems.push({ label: t(['पेशगी', 'Advances']), value: `−${money(paiseToRupees(advances))}` })
+                  }
+                  if (payments > 0) {
+                    outItems.push({ label: t(['भुगतान', 'Payments']), value: `−${money(paiseToRupees(payments))}` })
+                  }
+                  if (deductions > 0) {
+                    outItems.push({ label: t(['कटौती', 'Deduction']), value: `−${money(paiseToRupees(deductions))}` })
+                  }
+
+                  return (
+                    <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-navy bg-[#edf2f7] p-4">
+                      <div className="space-y-1 text-xs">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          {topItems.map((it, idx) => (
+                            <span key={it.label}>
+                              {idx > 0 && <span className="mr-2 text-[#5b6470]">·</span>}
+                              {it.label}: <strong>{it.value}</strong>
+                            </span>
+                          ))}
+                        </div>
+                        {outItems.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            {outItems.map((it, idx) => (
+                              <span key={it.label}>
+                                {idx > 0 && <span className="mr-2 text-[#5b6470]">·</span>}
+                                {it.label}: <strong>{it.value}</strong>
+                              </span>
+                            ))}
+                          </div>
                         )}
-                        <tr className="bg-[#edf2f7] font-bold">
-                          <td className="p-2">{t(['कुल कमाई (हाज़री + काम)', 'Total Earned (Hazri + Piece)'])}</td>
-                          <td className="p-2 text-right">{money(paiseToRupees(statement.totals?.earnedPaise ?? 0))}</td>
-                        </tr>
-                        {(statement.totals?.bonusPaise ?? 0) > 0 && (
-                          <tr className="text-[#2e7d32]">
-                            <td className="p-2">{t(['बोनस', 'Bonus'])}</td>
-                            <td className="p-2 text-right font-bold">+{money(paiseToRupees(statement.totals.bonusPaise))}</td>
-                          </tr>
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-
-                  <div>
-                    <h3 className="mb-1.5 text-xs font-extrabold text-navy uppercase">{t(['किया गया काम', 'Work Log'])}</h3>
-                    <table className="w-full border border-line text-xs tabular-nums">
-                      <thead className="bg-[#f7f5f2]">
-                        <tr><th className="p-2 text-left">{t(['तारीख', 'Date'])}</th><th className="p-2 text-left">{t(['काम', 'Work'])}</th><th className="p-2 text-right">{t(['मात्रा', 'Qty'])}</th></tr>
-                      </thead>
-                      <tbody className="divide-y divide-line">
-                        {(statement.work_done ?? []).length === 0 ? (
-                          <tr><td colSpan={3} className="p-2.5 text-[#5b6470]">{t(['कोई काम लॉग नहीं', 'No work logs this month'])}</td></tr>
-                        ) : (statement.work_done ?? []).map((w: any, i: number) => (
-                          <tr key={i}>
-                            <td className="p-2">{w.work_date}</td>
-                            <td className="p-2">{w.work_type}</td>
-                            <td className="p-2 text-right font-semibold">{w.quantity} {w.unit}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </section>
-
-                {/* Payments & Advances */}
-                <section>
-                  <h3 className="mb-1.5 text-xs font-extrabold text-navy uppercase">{t(['भुगतान और पेशगी', 'Payments, Advances & Deductions'])}</h3>
-                  <table className="w-full border border-line text-xs tabular-nums">
-                    <thead className="bg-[#f7f5f2]">
-                      <tr><th className="p-2 text-left">Date</th><th className="p-2 text-left">Type</th><th className="p-2 text-left">Mode</th><th className="p-2 text-left">Note</th><th className="p-2 text-right">Amount</th></tr>
-                    </thead>
-                    <tbody className="divide-y divide-line">
-                      {(statement.transactions ?? []).length === 0 ? (
-                        <tr><td colSpan={5} className="p-3 text-center text-[#5b6470]">{t(['इस महीने कोई लेनदेन नहीं है।', 'No transactions in this month.'])}</td></tr>
-                      ) : (statement.transactions ?? []).map((tx: any) => (
-                        <tr key={tx.id}>
-                          <td className="p-2">{tx.txn_date}</td>
-                          <td className="p-2 capitalize font-semibold">{tx.type}</td>
-                          <td className="p-2 uppercase">{tx.mode ?? '—'}</td>
-                          <td className="p-2 text-[#5b6470]">{tx.note ?? ''}</td>
-                          <td className={`p-2 text-right font-bold ${tx.direction === 'credit' ? 'text-[#2e7d32]' : 'text-[#c62828]'}`}>
-                            {tx.direction === 'credit' ? '+' : '−'}{money(paiseToRupees(tx.amount_paise))}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </section>
-
-                {/* Closing Summary Box */}
-                <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-navy bg-[#edf2f7] p-4">
-                  <div className="space-y-1 text-xs">
-                    <div>Opening: <strong>{money(paiseToRupees(statement.totals?.openingPaise))}</strong> · Earned: <strong>{money(paiseToRupees(statement.totals?.earnedPaise))}</strong> · Bonus: <strong>+{money(paiseToRupees(statement.totals?.bonusPaise))}</strong></div>
-                    <div>Advances: <strong>−{money(paiseToRupees(statement.totals?.advancesPaise))}</strong> · Payments: <strong>−{money(paiseToRupees(statement.totals?.paymentsPaise))}</strong> · Deduction: <strong>−{money(paiseToRupees(statement.totals?.deductionsPaise))}</strong></div>
-                  </div>
-                  <div className="text-right">
-                    <div className="text-[11px] font-extrabold tracking-wide text-navy uppercase">
-                      {(statement.totals?.balancePaise ?? 0) >= 0 ? t(['कुल बाकी / देना है', 'Balance Due (Dena hai)']) : t(['एडवांस / लेना है', 'Advance Excess (Lena hai)'])}
-                    </div>
-                    <div className={`text-3xl font-extrabold tabular-nums ${(statement.totals?.balancePaise ?? 0) >= 0 ? 'text-[#c62828]' : 'text-[#2e7d32]'}`}>
-                      {money(paiseToRupees(Math.abs(statement.totals?.balancePaise ?? 0)))}
-                    </div>
-                  </div>
-                </section>
+                      </div>
+                      <div className="text-right">
+                        <div className="text-[11px] font-extrabold tracking-wide text-navy uppercase">
+                          {(totals.balancePaise ?? 0) >= 0 ? t(['कुल बाकी / देना है', 'Balance Due (Dena hai)']) : t(['एडवांस / लेना है', 'Advance Excess (Lena hai)'])}
+                        </div>
+                        <div className={`text-3xl font-extrabold tabular-nums ${(totals.balancePaise ?? 0) >= 0 ? 'text-[#c62828]' : 'text-[#2e7d32]'}`}>
+                          {money(paiseToRupees(Math.abs(totals.balancePaise ?? 0)))}
+                        </div>
+                      </div>
+                    </section>
+                  )
+                })()}
 
                 <footer className="grid grid-cols-2 gap-10 pt-8 text-center text-xs font-semibold text-[#5b6470]">
                   <div className="border-t border-[#1a1a1a] pt-1.5">{t(['मज़दूर हस्ताक्षर', 'Worker Signature'])}</div>
