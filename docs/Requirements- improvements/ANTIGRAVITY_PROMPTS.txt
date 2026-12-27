@@ -1,0 +1,45 @@
+HAZRIBOOK - ANTIGRAVITY PROMPTS (ek-ek karke paste karein, har step ke baad test + commit)
+
+SETUP (ek baar):
+1. Repo ke root me `docs/HAZRIBOOK_PLAN.md` rakhein (file: HAZRIBOOK_PLAN.md). Agar Antigravity me rules/AGENTS.md ka option ho to "Hard rules" section wahan bhi daal dein.
+2. Naya branch banayein: `git checkout -b uiux-plan`.
+3. Har prompt ke liye alag conversation/task rakhein. Planning mode me pehle plan dekhein, phir approve karein.
+
+----- PROMPT 0 (samajhne ke liye, code mat badlo) -----
+Read docs/HAZRIBOOK_PLAN.md fully. Then inspect the repo (frontend routes/components, backend routes, backend/src/calc/engine.ts) and write docs/CODE_MAP.md: for each issue ID in the plan, list the file(s) that need changing, and mark each "verify" item as CONFIRMED or NOT-AN-ISSUE after reading the code. Do not modify any source files.
+
+----- PROMPT 1 (Phase 0: paisa sahi karo - sabse pehle) -----
+Follow docs/HAZRIBOOK_PLAN.md, Phase 0, issues RP-1, RP-2, RP-3, RP-8. Implement `summarizeWorkerPeriod` in backend/src/calc/engine.ts and make statement, site-summary, muster, month-wise and settlement-preview use it. Add the golden tests listed under "Verified data bugs" (use seed data that reproduces Anil/Deepak/Irfan/Suresh numbers). Keep money as integer paise. Run all tests and report which reports changed and by how much. Do not touch UI layout in this step except adding a "Piece" column to muster and an "Opening/Adjustments" column to month-wise.
+
+----- PROMPT 2 (Phase 0 quick wins) -----
+Phase 0 quick wins from docs/HAZRIBOOK_PLAN.md: GL-2 (hi-IN/en-IN date formatter), HO-2, HO-3 (compact amounts on mobile), GL-3 (colour rule), WK-7 (duplicate phone 409 + UI), HZ-6 (stop save bar overlapping content), RP-10, DT-1, AU-3, PA-2 (opening entries not reversible, backend 422). Small commits, one per issue ID.
+
+----- PROMPT 3 (Phase 1a: bhasha) -----
+Implement GL-1 and GL-7 from the plan: single-language i18n (t() with keys, hz_lang persisted, PATCH /me/preferences for B12), HI|EN toggle in header (44px) and a segmented control in More. Remove the double Hindi+English titles. Use the glossary. Add a lint/test that fails on hard-coded UI strings in the pages you touch.
+
+----- PROMPT 4 (Phase 1b: navigation + header) -----
+Implement GL-4 and GL-5: new mobile nav (Home | Hazri | Workers | Paisa | More) with Hazri sub-tabs Daily/Month/Kaam and Paisa sub-tabs Ledger/Hisaab band/Baaki; desktop sidebar with 6 single-line items; header with site chip, sync dot (green/amber/red + pending outbox count, tap opens a sheet), avatar menu. WR-3, MO-1, MO-2 too.
+
+----- PROMPT 5 (Phase 1c: Hazri mobile - sabse zaroori screen) -----
+Implement HZ-1, HZ-2, HZ-3, HZ-8, HZ-9, HZ-4 from the plan: compact sticky top (date strip + chips), each worker row = name/role/rate on top and 5 equal 48px pills (absent, 1/2, 1, 1.5, 2) below; long-press for custom value; save bar is one row ("6 present - Rs 3,475 [Save]") and replaces the bottom nav only while there are unsaved changes; "All present" shows an Undo snackbar. Pending workers first by default. Acceptance: at 390x844 at least 3 worker rows are visible without scrolling; marking 7 workers works one-handed; offline save still goes through the outbox. Take before/after screenshots.
+
+----- PROMPT 6 (Phase 1d: Workers + Home) -----
+Implement WK-1, WK-2, WK-3 and B3 (GET /workers with balance, month days, pagination, search), then HO-1, HO-4, HO-5, HO-6 and B2 (GET /sites/:id/overview). Worker row shows balance (red = dena hai, green = lena hai); row tap opens profile; only call + WhatsApp on the row.
+
+----- PROMPT 7 (Phase 2a: Paisa) -----
+Implement PA-1, PA-3, PA-4, PA-5, PA-6 and B4: card list with date groups and filters, entry bottom sheet with searchable worker picker, 4 big type chips with full names, date chips and mode chips, receipt share hook (stub until B7).
+
+----- PROMPT 8 (Phase 2b: Settlement wizard) -----
+Implement ST-1 to ST-5 and B6 behind a feature flag: 3-step wizard (select workers -> review per-worker breakdown with Opening explained -> pay now + lock), payments batch endpoint with Idempotency-Key, carry-forward warning before lock, owner-only reopen with audit log. Also WK-6 quick-add worker (3 fields + "more details") with B9.
+
+----- PROMPT 9 (Phase 3a: login recovery bina OTP) -----
+Implement AU-1, AU-4, MO-4 and B1, B8, B14 (rate limits, token reuse detection): recovery codes at signup, /auth/reset-with-code, owner-issued member reset codes, invite preview endpoint. NO OTP/SMS. Add tests for lockout (5 tries, 15 min), one-time use, and session revoke after reset.
+
+----- PROMPT 10 (Phase 3b: reports + WhatsApp share) -----
+Implement RP-5, RP-6, RP-7, RP-9 and B7: A4 statement redesign (header, summary box, 7-column calendar, ledger), Noto Sans + Devanagari embedded in PDF, <=300 KB. Share: Web Share API with a real PDF file, fallback to expiring link /s/<token> (7 days, revocable) via wa.me text.
+
+----- PROMPT 11 (Phase 4: desktop + speed) -----
+Implement HZ-5, WK-4, WK-5, HO-6 desktop parts: Hazri right sticky summary panel + keyboard (arrows, Enter = next pending, Ctrl+S, Ctrl+Z), worker profile tabs, bulk select. Add TanStack Query + IndexedDB cache (B11, B15).
+
+----- HAR PROMPT KE BAAD -----
+Run tests + lint + build. Give: (1) what changed per issue ID, (2) screenshots mobile 390x844 and desktop 1440x900 in HI and EN, (3) anything skipped and why.
