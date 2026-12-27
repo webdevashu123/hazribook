@@ -8,7 +8,7 @@ export const iconButton = 'inline-flex size-12 shrink-0 items-center justify-cen
 export const field = 'min-h-12 w-full rounded-xl border border-line bg-surface px-3 text-base text-ink'
 export const statusOptions: { value: number; name: Copy; color: string; tint: string }[] = [
   { value: 0, name: ['गैरहाज़िर', 'Absent'], color: '#c62828', tint: '#ffefed' },
-  { value: 0.5, name: ['आधी हाज़री', 'Half day'], color: '#805100', tint: '#fff3d9' },
+  { value: 0.5, name: ['आधी हाज़री', 'Half day'], color: '#b45309', tint: '#fff3d9' },
   { value: 1, name: ['पूरी हाज़री', 'Full day'], color: '#2e7d32', tint: '#eaf5e9' },
   { value: 1.5, name: ['डेढ़ हाज़री', 'One and a half'], color: '#00695f', tint: '#e4f6f2' },
   { value: 2, name: ['डबल हाज़री', 'Double'], color: '#1f3a5f', tint: '#eaf0fa' },

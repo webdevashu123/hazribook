@@ -374,6 +374,7 @@ export default function InlineHazriSheet({
                 <ul className="divide-y divide-line">
                   {visible.map((w, idx) => {
                     const m = currentMark(w.id)
+                    const activeOpt = statusOptions.find(o => o.value === m)
                     const wageToday = w.monthly ? 0 : w.rate * (m ?? 0)
                     const isDirty = Object.hasOwn(draft, w.id)
                     const isFocused = idx === focusedIdx
@@ -385,86 +386,78 @@ export default function InlineHazriSheet({
                         }`}
                       >
                         <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
-                          {/* Row Top: Avatar + Name + Role + Rate + Labelled 'More' button */}
-                          <div className="flex min-w-0 items-center justify-between gap-2 md:flex-1">
-                            <div className="flex min-w-0 items-center gap-2.5">
-                              <Avatar initials={w.initials} role={w.role} />
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="truncate text-[15px] font-bold text-ink">{t(w.name)}</span>
-                                  {m === null ? (
-                                    <span className="shrink-0 rounded-full bg-[#fff3d9] px-1.5 py-0.5 text-[10px] font-bold text-[#805100]">
-                                      {t(['बाकी', 'Pending'])}
-                                    </span>
-                                  ) : m > 0 && !w.monthly ? (
-                                    <span className="shrink-0 text-xs font-bold tabular-nums text-primary">
-                                      +{money(wageToday)}
-                                    </span>
-                                  ) : m === 0 ? (
-                                    <span className="shrink-0 rounded-full bg-soft px-1.5 py-0.5 text-[10px] font-bold text-due">
-                                      {t(['गैरहाज़िर', 'Absent'])}
-                                    </span>
-                                  ) : null}
-                                </div>
-                                <div className="text-xs text-muted">
-                                  {t(roles[w.role])} · <span className="tabular-nums">{money(w.rate)}/{w.monthly ? t(['माह', 'mo']) : t(['दिन', 'day'])}</span>
-                                </div>
+                          {/* Row Top: Avatar + Name + Role + Rate + Color-coded Status Badge */}
+                          <div className="flex min-w-0 items-center gap-2.5 md:flex-1">
+                            <Avatar initials={w.initials} role={w.role} />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate text-[15px] font-bold text-ink">{t(w.name)}</span>
+                                {m === null ? (
+                                  <span className="shrink-0 rounded-full bg-[#fff3d9] px-1.5 py-0.5 text-[10px] font-bold text-[#805100]">
+                                    {t(['बाकी', 'Pending'])}
+                                  </span>
+                                ) : m > 0 && !w.monthly ? (
+                                  <span
+                                    className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums"
+                                    style={activeOpt ? { backgroundColor: activeOpt.tint, color: activeOpt.color } : undefined}
+                                  >
+                                    +{money(wageToday)}
+                                  </span>
+                                ) : m === 0 ? (
+                                  <span className="shrink-0 rounded-full bg-[#ffefed] px-2 py-0.5 text-[10px] font-bold text-[#c62828]">
+                                    {t(['गैरहाज़िर', 'Absent'])}
+                                  </span>
+                                ) : activeOpt ? (
+                                  <span
+                                    className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold"
+                                    style={{ backgroundColor: activeOpt.tint, color: activeOpt.color }}
+                                  >
+                                    {t(activeOpt.name)}
+                                  </span>
+                                ) : null}
+                              </div>
+                              <div className="text-xs text-muted">
+                                {t(roles[w.role])} · <span className="tabular-nums">{money(w.rate)}/{w.monthly ? t(['माह', 'mo']) : t(['दिन', 'day'])}</span>
                               </div>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => onOpenDetail(w.id)}
-                              className="min-h-10 shrink-0 rounded-lg border border-line px-2.5 text-xs font-bold text-primary hover:bg-soft md:hidden"
-                            >
-                              {t(['और', 'More'])}
-                            </button>
                           </div>
 
-                          {/* Row Bottom / Right: 5 EQUAL 48px PILLS (long-press opens custom 0–5!) */}
-                          <div className="flex items-center gap-2">
-                            <div
-                              className="grid flex-1 grid-cols-5 gap-1.5 md:w-[270px] md:flex-none"
-                              role="group"
-                              aria-label={`Hazri for ${t(w.name)}`}
-                            >
-                              {statusOptions.map(opt => {
-                                const selected = m === opt.value
-                                return (
-                                  <button
-                                    key={opt.value}
-                                    type="button"
-                                    disabled={isLocked}
-                                    aria-pressed={selected}
-                                    title={`${t(opt.name)} (${opt.value}) — hold for custom`}
-                                    onPointerDown={() => startLongPress(w.id)}
-                                    onPointerUp={clearLongPress}
-                                    onPointerLeave={clearLongPress}
-                                    onPointerCancel={clearLongPress}
-                                    onClick={() => markOne(w.id, opt.value)}
-                                    className="flex min-h-12 items-center justify-center rounded-xl border text-sm font-extrabold tabular-nums transition active:scale-95 disabled:opacity-50"
-                                    style={selected ? {
-                                      backgroundColor: opt.value === 0 ? '#c62828' : '#1f3a5f',
-                                      borderColor: opt.value === 0 ? '#c62828' : '#1f3a5f',
-                                      color: '#ffffff',
-                                    } : {
-                                      backgroundColor: 'var(--paper)',
-                                      borderColor: 'var(--line)',
-                                      color: opt.value === 0 ? '#c62828' : 'var(--primary)',
-                                    }}
-                                  >
-                                    {unitChipLabels[opt.value] ?? opt.value}
-                                  </button>
-                                )
-                              })}
-                            </div>
-                            {/* HZ-5: Labelled 'More' button on desktop */}
-                            <button
-                              type="button"
-                              onClick={() => onOpenDetail(w.id)}
-                              className="hidden min-h-11 shrink-0 items-center rounded-xl border border-line px-3 text-xs font-bold text-primary hover:bg-soft md:inline-flex"
-                            >
-                              {t(['और', 'More'])}
-                            </button>
+                          {/* Row Bottom / Right: 5 EQUAL 48px DISTINCTLY-COLOURED PILLS (long-press for custom 0–5) */}
+                          <div
+                            className="grid w-full grid-cols-5 gap-1.5 md:w-[300px] md:flex-none"
+                            role="group"
+                            aria-label={`Hazri for ${t(w.name)}`}
+                          >
+                            {statusOptions.map(opt => {
+                              const selected = m === opt.value
+                              return (
+                                <button
+                                  key={opt.value}
+                                  type="button"
+                                  disabled={isLocked}
+                                  aria-pressed={selected}
+                                  title={`${t(opt.name)} (${opt.value})`}
+                                  onPointerDown={() => startLongPress(w.id)}
+                                  onPointerUp={clearLongPress}
+                                  onPointerLeave={clearLongPress}
+                                  onPointerCancel={clearLongPress}
+                                  onClick={() => markOne(w.id, opt.value)}
+                                  className="flex min-h-12 items-center justify-center rounded-xl border-[1.5px] text-sm font-extrabold tabular-nums transition active:scale-95 disabled:opacity-50"
+                                  style={selected ? {
+                                    backgroundColor: opt.color,
+                                    borderColor: opt.color,
+                                    color: '#ffffff',
+                                    boxShadow: '0 2px 8px rgba(0,0,0,0.18)',
+                                  } : {
+                                    backgroundColor: 'var(--paper)',
+                                    borderColor: 'var(--line)',
+                                    color: opt.color,
+                                  }}
+                                >
+                                  {unitChipLabels[opt.value] ?? opt.value}
+                                </button>
+                              )
+                            })}
                           </div>
                         </div>
                       </li>
